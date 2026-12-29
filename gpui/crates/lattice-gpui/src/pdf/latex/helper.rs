@@ -45,12 +45,13 @@ pub type Reading = Shared<BoxFuture<'static, Option<Arc<PageFormulas>>>>;
 struct Job {
     document: Arc<Document>,
     page: usize,
+    deadline: Instant,
     reply: oneshot::Sender<Option<Arc<PageFormulas>>>,
 }
 
-/// Asks for a page's (0-based) formulas. A reading nobody holds any longer
-/// is never asked.
-pub fn recognize(document: Arc<Document>, page: usize) -> Reading {
+/// Asks for a page's (0-based) formulas, known by `deadline` or not at all.
+/// A reading nobody holds any longer is never asked.
+pub fn recognize(document: Arc<Document>, page: usize, deadline: Instant) -> Reading {
     static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     let jobs = JOBS.get_or_init(|| {
         let (jobs, queue) = mpsc::channel::<Job>();
@@ -62,12 +63,8 @@ pub fn recognize(document: Arc<Document>, page: usize) -> Reading {
                     if job.reply.is_canceled() {
                         continue;
                     }
-                    let found = helper
-                        .page(&job.document, job.page)
-                        .map_err(|error| log::warn!("formulas on page {}: {error:#}", job.page + 1))
-                        .ok()
-                        .map(Arc::new);
-                    job.reply.send(found).ok();
+                    let found = in_time(&mut helper, &job.document, job.page, job.deadline);
+                    job.reply.send(found.map(Arc::new)).ok();
                 }
             })
             .expect("a thread");
@@ -77,10 +74,29 @@ pub fn recognize(document: Arc<Document>, page: usize) -> Reading {
     jobs.send(Job {
         document,
         page,
+        deadline,
         reply,
     })
     .ok();
     found.map(|found| found.ok().flatten()).boxed().shared()
+}
+
+/// A page's formulas, if they are read by `deadline`: judged here, where the
+/// reading ends, so that no copy takes a late one for one that was ready.
+fn in_time(
+    helper: &mut Helper,
+    document: &Document,
+    page: usize,
+    deadline: Instant,
+) -> Option<PageFormulas> {
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let found = helper
+        .page(document, page)
+        .map_err(|error| log::warn!("formulas on page {}: {error:#}", page + 1))
+        .ok()?;
+    (Instant::now() <= deadline).then_some(found)
 }
 
 /// The Node to run and the bundled helper it runs.
@@ -351,6 +367,7 @@ while IFS= read -r line; do
     *) stage=page ;;
     esac
     case "$mode" in
+    "$stage is late") sleep 0.3; echo "{\"id\":$id,\"ok\":true,\"formulas\":[],\"unsure\":[]}" ;;
     "$stage exits") exit 1 ;;
     "$stage is silent") exec sleep 30 ;;
     "$stage answers garbage") echo 'not json' ;;
@@ -411,6 +428,16 @@ done
                 );
             }
         }
+        // A page read after its second keeps its characters.
+        set("works");
+        let mut helper = Helper::new(launch(node.clone()));
+        let soon = |wait| Instant::now() + wait;
+        assert!(in_time(&mut helper, &document, 0, soon(OPEN_TIMEOUT)).is_some());
+        assert!(in_time(&mut helper, &document, 0, Instant::now()).is_none());
+        set("page is late");
+        let deadline = soon(std::time::Duration::from_millis(100));
+        assert!(in_time(&mut helper, &document, 0, deadline).is_none());
+
         set("works");
         assert!(Helper::new(None).page(&document, 0).is_err());
         assert!(

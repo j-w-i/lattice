@@ -223,7 +223,9 @@ impl Claim {
 
     /// The equation numbers textglide did not take for part of a display
     /// formula: "(4)" set apart at the right of one of its lines, ending
-    /// where the text of the formula's own column does. Any other is
+    /// where the text of the formula's own column does: a line over or under
+    /// it, as large as the number and starting on a margin other lines
+    /// share, which a heading or another display does not. Any other is
     /// another's, a list's label in the next column say, or cannot be told
     /// from one, and stays; so does a candidate with something between it
     /// and the formula or close behind it, or two that do not end flush.
@@ -243,18 +245,34 @@ impl Claim {
             })
             .collect();
         beside.sort_by(|(_, a), (_, b)| a.base.total_cmp(&b.base).then(a.x0.total_cmp(&b.x0)));
-        // Lines of text that run over or under the formula: its column's.
         let mut set: Vec<&TextChar> = shown().map(|(_, ch)| ch).collect();
         set.sort_by(|a, b| a.base.total_cmp(&b.base).then(a.x0.total_cmp(&b.x0)));
-        let column: Vec<(f32, f32)> = set
-            .chunk_by(|a, b| (b.base - a.base).abs() < 0.5 && b.x0 - a.x1 < a.size)
-            .filter(|line| line[0].x0 < right && line[line.len() - 1].x1 > left)
-            .map(|line| (line[0].base, line[line.len() - 1].x1))
-            .collect();
-        let flush = |last: &TextChar| {
-            column
+        let runs = |gap: f32| {
+            set.chunk_by(move |a, b| (b.base - a.base).abs() < 0.5 && b.x0 - a.x1 < gap * a.size)
+        };
+        // Where each line starts, a space stretched or left by an inline
+        // fraction not ending it.
+        let starts: Vec<&TextChar> = runs(2.).map(|line| line[0]).collect();
+        let on_a_margin = |base: f32, x: f32| {
+            let start = starts
                 .iter()
-                .any(|&(base, x1)| (base - last.base).abs() > 0.5 && (x1 - last.x1).abs() < 2.)
+                .rfind(|ch| (ch.base - base).abs() < 0.5 && ch.x0 <= x + 0.1);
+            start.is_some_and(|start| {
+                starts.iter().any(|other| {
+                    (other.base - base).abs() > 0.5 && (other.x0 - start.x0).abs() < 1.
+                })
+            })
+        };
+        let flush = |last: &TextChar| {
+            runs(1.).any(|line| {
+                let (head, end) = (line[0], line[line.len() - 1]);
+                head.x0 < right
+                    && end.x1 > left
+                    && (head.base - last.base).abs() > 0.5
+                    && (end.x1 - last.x1).abs() < 2.
+                    && (head.size - last.size).abs() < 0.05 * last.size
+                    && on_a_margin(head.base, head.x0)
+            })
         };
         // Words set close together are read as one.
         let numbers: Vec<_> = beside

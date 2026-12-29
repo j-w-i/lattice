@@ -97,7 +97,7 @@ impl Request {
 #[derive(Default)]
 pub(super) struct Formulas {
     document: Option<Arc<latex::Document>>,
-    /// Each page's reading, and when it was asked for.
+    /// Each page's reading, and when it must be in.
     pages: HashMap<usize, (Instant, Reading)>,
     /// Where a copy made here says so, in a window of the PDF's own.
     notices: Option<Entity<NoticeStack>>,
@@ -150,11 +150,12 @@ impl PdfView {
                 if failed {
                     self.formulas.pages.remove(&page);
                 }
-                let (asked, reading) =
-                    self.formulas.pages.entry(page).or_insert_with(|| {
-                        (Instant::now(), latex::recognize(document.clone(), page))
-                    });
-                (page, *asked, reading.clone())
+                let (deadline, reading) = self.formulas.pages.entry(page).or_insert_with(|| {
+                    let deadline = Instant::now() + PAGE_TIMEOUT;
+                    let reading = latex::recognize(document.clone(), page, deadline);
+                    (deadline, reading)
+                });
+                (page, *deadline, reading.clone())
             })
             .collect()
     }
@@ -187,8 +188,8 @@ impl PdfView {
             .collect();
         let pending = ready.iter().filter(|(_, found)| found.is_none()).count();
         let executor = cx.background_executor().clone();
-        let in_time = join_all(readings.iter().map(|(page, asked, reading)| {
-            let left = (*asked + PAGE_TIMEOUT).saturating_duration_since(Instant::now());
+        let in_time = join_all(readings.iter().map(|(page, deadline, reading)| {
+            let left = deadline.saturating_duration_since(Instant::now());
             let (page, reading) = (*page, reading.clone());
             let done = reading.clone().now_or_never();
             let late = executor.timer(left);
@@ -259,7 +260,8 @@ impl PdfView {
                             boxes: last.missed,
                         });
                 cx.notify();
-                this.say_copied(&parts, request.number, last.formulas, last.missed_count, cx);
+                let (count, missed) = (last.formulas, last.missed_count);
+                this.say_copied(&parts, &document, request.number, count, missed, cx);
             })
             .ok();
         })
@@ -269,6 +271,7 @@ impl PdfView {
     fn say_copied(
         &mut self,
         parts: &Arc<SelectedParts>,
+        document: &Arc<Vec<Arc<PageText>>>,
         number: u64,
         formulas: usize,
         missed: usize,
@@ -297,13 +300,13 @@ impl PdfView {
                 }
             });
         if formulas > 0 {
-            let parts = parts.clone();
-            let document = self.word_pages_task(cx).shared();
+            // The words this copy was read with: the selection may have
+            // moved on.
+            let (parts, document) = (parts.clone(), document.clone());
             notice = notice.action(NoticeAction::new(t!("Copy text only"), move |_, cx| {
                 let mut request = Request::new(cx);
                 let (parts, document) = (parts.clone(), document.clone());
                 cx.spawn(async move |cx| {
-                    let document = document.await;
                     let plain = cx
                         .background_spawn(async move { compose(&parts, &document, &[]) })
                         .await;

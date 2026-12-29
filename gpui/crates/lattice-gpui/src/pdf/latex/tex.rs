@@ -138,35 +138,75 @@ pub(super) fn same_letters<'a>(tex: &str, shown: impl Iterator<Item = &'a TextCh
 /// TeX writes a line from left to right, so what stands on one baseline
 /// comes in `tex` in that order: "x = 21" is not "x = 12". A full-size glyph
 /// is never a script's, nor a small one a letter only full size can set, or
-/// "x_1 = 21" would borrow its index's "1" for the "x = 12" on the line.
+/// "x_1 = 21" would borrow its index's "1" for the "x = 12" on the line. A
+/// script's glyph stands lowered or raised as `tex` writes it, or "x_2^1"
+/// would pass for "x_1^2".
 fn in_order(in_tex: &[(char, Setting)], mut shown: Vec<&TextChar>) -> bool {
     let full = 0.85 * shown.iter().map(|ch| ch.size).fold(0., f32::max);
+    let has = |script| in_tex.iter().any(|&(_, setting)| setting == script);
+    // Where only one kind is written, none can pass for the other.
+    let both = has(Setting::Sub) && has(Setting::Sup);
+    let glyphs = shown.clone();
+    let placed = |ch: &TextChar| {
+        let away = |other: &&&TextChar| (ch.x0 - other.x1).abs() + (ch.base - other.base).abs();
+        // What it is a script of: the nearest letter set larger.
+        let of = glyphs
+            .iter()
+            .filter(|other| {
+                0.85 * other.size > ch.size && (other.ch.is_alphanumeric() || other.ch.is_control())
+            })
+            .min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        let lowered = (ch.base - of.base) / of.size;
+        (lowered.abs() > 0.08).then_some(if lowered > 0. {
+            Setting::Sub
+        } else {
+            Setting::Sup
+        })
+    };
     shown.sort_by(|a, b| a.base.total_cmp(&b.base));
     shown.chunk_by(|a, b| b.base - a.base < 0.5).all(|line| {
         let mut line = line.to_vec();
         line.sort_by(|a, b| a.x0.total_cmp(&b.x0));
         let mut rest = in_tex.iter();
         line.iter().all(|ch| {
-            let wrong = if ch.size > full {
-                Setting::Script
-            } else {
-                Setting::Full
-            };
-            letters_of(std::iter::once(ch.ch))
-                .all(|letter| rest.any(|&(written, setting)| written == letter && setting != wrong))
+            let small = ch.size <= full;
+            let stands = placed(ch);
+            letters_of(std::iter::once(ch.ch)).all(|letter| {
+                rest.any(|&(written, setting)| {
+                    written == letter
+                        && match setting {
+                            Setting::Full => !small,
+                            Setting::Either => true,
+                            script => small && stands.map_or(!both, |stands| stands == script),
+                        }
+                })
+            })
         })
     })
 }
 
-/// The sizes TeX may set a letter in, by what it is written inside. A later
-/// one holds inside an earlier: a fraction in a script is all script.
+/// The sizes TeX may set a letter in, by what it is written inside.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Setting {
     Full,
     /// A fraction's part or an arrow's label: full size in a display, small
     /// in a line.
     Either,
-    Script,
+    Sub,
+    /// A superscript, or a root's index.
+    Sup,
+}
+
+impl Setting {
+    /// What holds for `inner` written inside `self`: the innermost script's
+    /// side, and a fraction in a script is all script.
+    fn around(self, inner: Self) -> Self {
+        if inner > Self::Either {
+            inner
+        } else {
+            self.max(inner)
+        }
+    }
 }
 
 /// How many of its arguments a command may set small.
@@ -211,19 +251,23 @@ fn letters_of_tex(tex: &str) -> Vec<(char, Setting)> {
         let inside = groups.last().copied().unwrap_or(Setting::Full);
         let setting = match token {
             Token::Char(ch) if ch.is_whitespace() => continue,
-            Token::Char('^' | '_') => {
-                arguments.push(Setting::Script);
+            Token::Char(mark @ ('^' | '_')) => {
+                arguments.push(if mark == '^' {
+                    Setting::Sup
+                } else {
+                    Setting::Sub
+                });
                 continue;
             }
             Token::Char('{') => {
                 root = false;
                 let argument = arguments.pop().unwrap_or(inside);
-                groups.push(inside.max(argument));
+                groups.push(inside.around(argument));
                 continue;
             }
             Token::Char('[') if root => {
                 root = false;
-                groups.push(Setting::Script);
+                groups.push(Setting::Sup);
                 index = Some(groups.len());
                 continue;
             }
@@ -241,7 +285,7 @@ fn letters_of_tex(tex: &str) -> Vec<(char, Setting)> {
         root = false;
         match token {
             Token::Char(ch) => {
-                let setting = setting.max(arguments.pop().unwrap_or(setting));
+                let setting = setting.around(arguments.pop().unwrap_or(setting));
                 shown.extend(letters_of(std::iter::once(ch)).map(|letter| (letter, setting)));
             }
             // An environment's name, and the columns of an array, are not
@@ -276,8 +320,8 @@ fn letters_of_tex(tex: &str) -> Vec<(char, Setting)> {
                     || small > 0
                     || !matches!(tokens.peek(), Some(Token::Char('{')));
                 let argument = if takes { arguments.pop() } else { None };
-                let setting = setting.max(argument.unwrap_or(setting));
-                arguments.extend(std::iter::repeat_n(setting.max(Setting::Either), small));
+                let setting = setting.around(argument.unwrap_or(setting));
+                arguments.extend(std::iter::repeat_n(setting.around(Setting::Either), small));
                 shown.extend(letters_of(letters.chars()).map(|letter| (letter, setting)));
             }
         }

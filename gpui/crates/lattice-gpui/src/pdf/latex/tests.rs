@@ -181,6 +181,24 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
     }
     let (written, _) = copied(&page, &found);
     assert!(written.contains("(2)"), "{what}: {written}");
+
+    // Nor does a heading over both columns that ends where the label does
+    // make it the formula's.
+    let end = page
+        .chars
+        .iter()
+        .filter(|ch| ch.base == line.base && ch.ch == ')');
+    let end = end.map(|ch| ch.x1).fold(f32::MIN, f32::max);
+    let heading = (0..37).rev().map(|back| {
+        let mut ch = line.clone();
+        (ch.x1, ch.base) = (end - back as f32 * 5., 100.);
+        (ch.x0, ch.y0, ch.y1) = (ch.x1 - 5., 92., 102.);
+        ch.origin = (ch.x0, 100.);
+        ch
+    });
+    Arc::make_mut(&mut page).chars.extend(heading);
+    let (written, _) = copied(&page, &found);
+    assert!(written.contains("(2)"), "{what}: {written}");
 }
 
 // The ask: a copy loses no character. A math font without a Unicode map puts
@@ -342,8 +360,9 @@ fn a_selection_takes_only_the_formulas_it_holds_whole() {
     }
 }
 
-// The ask: the LaTeX's letters and digits are the page's. A formula whose
-// text has any one of them changed, added or dropped is not written.
+// The ask: the LaTeX's letters and digits are the page's. A formula with any
+// one of its Latin letters or digits dropped, or with "k", "z", "7" or "9"
+// put in its place or before it, is not written.
 #[test]
 fn latex_whose_letters_are_not_the_pages_is_not_written() {
     let (page, found) = fixture();
@@ -433,6 +452,14 @@ fn a_scripts_digits_stand_for_no_digit_on_the_line() {
     let two = line("x=21", "12");
     assert!(same("x_{12} = 21", &two));
     assert!(!same("x_{21} = 21", &two));
+    // Nor is an index an exponent.
+    let mut powered = line("x", "1");
+    powered.extend(line("", "2").into_iter().map(|mut ch| {
+        ch.base = 96.;
+        ch
+    }));
+    assert!(same("x_1^2", &powered));
+    assert!(!same("x_2^1", &powered));
     // A fraction's parts are set small in a line, full size in a display.
     assert!(same(r"\frac{a}{2} + x_{\mathrm{m}}", &line("+x", "a2m")));
 }
