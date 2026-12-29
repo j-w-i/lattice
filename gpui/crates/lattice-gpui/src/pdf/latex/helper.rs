@@ -85,7 +85,7 @@ pub fn recognize(document: Arc<Document>, page: usize, deadline: Instant) -> Rea
 /// reading ends, so that no copy takes a late one for one that was ready.
 fn in_time(
     helper: &mut Helper,
-    document: &Document,
+    document: &Arc<Document>,
     page: usize,
     deadline: Instant,
 ) -> Option<PageFormulas> {

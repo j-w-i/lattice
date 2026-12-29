@@ -34,7 +34,7 @@ pub struct TextChar {
 }
 
 impl TextChar {
-    fn has_box(&self) -> bool {
+    pub(super) fn has_box(&self) -> bool {
         self.x1 > self.x0 && self.y1 > self.y0
     }
 
