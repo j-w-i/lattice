@@ -14,6 +14,7 @@ mod copy_text;
 mod dark;
 mod engine;
 mod find;
+mod latex;
 mod layout;
 mod loading;
 mod named_links;
@@ -46,8 +47,10 @@ pub(crate) use named_links::citation_keys;
 pub use outline_menu::OutlineState;
 pub use panel::{PdfEvent, PdfPanel, PdfPanelKind, pdf_tab_label};
 pub use text::LinkTarget;
+pub(crate) use view::PdfCopy;
 pub use view::{
-    CACHE_LIMIT_BYTES, CitationContent, CitationLookup, CitedWork, CompoundSource, FollowEvent,
-    HostLoad, NoteDestination, OfferedSelection, OpensWork, OverleafNotes, PdfNotes, PdfView,
-    PdfViewEvent, ReviewSource, ToolbarAction, ViewPlace, note_destination, set_cache_limit,
+    CACHE_LIMIT_BYTES, CitationContent, CitationLookup, CitedWork, CompoundSource,
+    CopyWithoutLatex, FollowEvent, HostLoad, NoteDestination, OfferedSelection, OpensWork,
+    OverleafNotes, PdfNotes, PdfView, PdfViewEvent, ReviewSource, ToolbarAction, ViewPlace,
+    note_destination, set_cache_limit,
 };

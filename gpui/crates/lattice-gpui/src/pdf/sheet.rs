@@ -49,6 +49,17 @@ impl Render for PdfView {
             .key_context("PdfView")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            // Edit ▸ Copy, and Edit ▸ Copy Without LaTeX with its ⇧⌘C.
+            .on_action(
+                cx.listener(|this, _: &editor::actions::Copy, _, cx| {
+                    this.copy_selection(false, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::pdf::CopyWithoutLatex, _, cx| {
+                    this.copy_selection(true, cx)
+                }),
+            )
             .relative()
             .size_full()
             .flex()
@@ -477,6 +488,23 @@ impl PdfView {
                 let range = selection.range_on(ix, text.chars.len())?;
                 Some(selection_fill(text.selection_shape(range), scale))
             });
+        // Under a formula a copy could not write as LaTeX.
+        let missed: Vec<AnyElement> = self
+            .missed_formulas(ix)
+            .into_iter()
+            .map(|[x0, y0, x1, y1]| {
+                div()
+                    .absolute()
+                    .left(px(x0 * scale))
+                    .top(px(y0 * scale))
+                    .w(px((x1 - x0) * scale))
+                    .h(px((y1 - y0) * scale + 2.))
+                    .border_b_2()
+                    .border_dashed()
+                    .border_color(palette.warning)
+                    .into_any_element()
+            })
+            .collect();
         if let Some(mark) = self
             .sync_mark
             .as_mut()
@@ -594,6 +622,7 @@ impl PdfView {
             }))
             .children(hits)
             .children(selection)
+            .children(missed)
             .children(mark)
             .children(self.note_marks(ix, cx))
             .children(self.annotate_offer(ix, cx))

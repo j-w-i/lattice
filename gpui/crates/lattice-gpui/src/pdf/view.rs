@@ -44,10 +44,13 @@ mod annotate;
 mod autoscroll;
 mod cache;
 mod review;
+pub use copying::CopyWithoutLatex;
+pub(crate) use copying::PdfCopy;
 pub use review::ReviewSource;
 mod citation;
 mod column;
 mod compound;
+mod copying;
 mod drafts;
 mod events;
 mod evict;
@@ -184,6 +187,7 @@ pub struct PdfView {
     pub(super) zoom_field: DraftField,
     pub(super) selection: Option<Selection>,
     selecting: bool,
+    formulas: copying::Formulas,
     /// Where the press on the pages put the selection's end: a release that
     /// finds it still there is a click, however long the selection a
     /// Shift-press extended.
@@ -339,6 +343,7 @@ impl PdfView {
             },
             selection: None,
             selecting: false,
+            formulas: Default::default(),
             pressed_caret: None,
             pressed_link: None,
             back: Vec::new(),

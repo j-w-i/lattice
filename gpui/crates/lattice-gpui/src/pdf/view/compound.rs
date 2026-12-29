@@ -429,6 +429,7 @@ mod tests {
                 y1: y + 10.,
                 size: 10.,
                 base: y + 8.,
+                origin: (0., 0.),
                 generated: false,
             })
             .collect()

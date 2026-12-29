@@ -65,7 +65,7 @@ impl Global for Plugins {}
 /// else the first on `PATH`, else Homebrew's, with the folders it links its
 /// libraries from as the runtime's reads (the core's own tests do the same).
 /// A packaged app always has the bundled Node and never gets here.
-fn development_node() -> Option<(PathBuf, Vec<PathBuf>)> {
+pub(crate) fn development_node() -> Option<(PathBuf, Vec<PathBuf>)> {
     let found = std::env::var_os("LATTICE_PLUGIN_NODE")
         .map(PathBuf::from)
         .or_else(|| {

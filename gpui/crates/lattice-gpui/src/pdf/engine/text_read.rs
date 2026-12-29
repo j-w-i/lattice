@@ -169,9 +169,8 @@ pub(super) fn page_text(open: &mut Open, index: usize) -> Result<Arc<PageText>> 
             let size = first.matrix().map_or(0., |matrix| {
                 first.unscaled_font_size().value * matrix.c().hypot(matrix.d())
             });
-            let base = first
-                .origin()
-                .map_or(0., |(x, y)| on_page.to_view(x.value, y.value).1);
+            let origin = first.origin().ok().map(|(x, y)| (x.value, y.value));
+            let base = origin.map_or(0., |(x, y)| on_page.to_view(x, y).1);
             chars.push(TextChar {
                 ch: unicode,
                 x0,
@@ -180,6 +179,7 @@ pub(super) fn page_text(open: &mut Open, index: usize) -> Result<Arc<PageText>> 
                 y1,
                 size,
                 base,
+                origin: origin.unwrap_or_default(),
                 generated,
             });
         }

@@ -64,6 +64,9 @@ patchedDependencies:
   prosemirror-view@1.42.6:
     hash: f0559c71eef68bb774d1d478182515c53d8215e8f3b1c193c1f6fe82beabb5e1
     path: patches/prosemirror-view@1.42.6.patch
+  textglide@0.2.0:
+    hash: aa3d579891a388be9a1b9afbe61afbc28715ba04758f54366822ce6237aa8be8
+    path: patches/textglide@0.2.0.patch
 
 importers:
 
@@ -366,6 +369,9 @@ importers:
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5
+      textglide:
+        specifier: 0.2.0
+        version: 0.2.0(patch_hash=aa3d579891a388be9a1b9afbe61afbc28715ba04758f54366822ce6237aa8be8)
       unified:
         specifier: ^11.0.5
         version: 11.0.5
@@ -5967,6 +5973,10 @@ packages:
   tar-stream@2.2.0:
     resolution: {integrity: sha512-ujeqbceABgwMZxEJnk2HDY2DlnUZ+9oEcb1KzTVfYHio0UE6dG71n60d8D2I4qNvleWrrXpmjpt7vZeF1LnMZQ==}
     engines: {node: '>=6'}
+
+  textglide@0.2.0:
+    resolution: {integrity: sha512-W9yhElSihEj4oMxN4BjHvC8oUkMmsk53XyHbO7vIBaR2sXkkfWPJV3wEE2ofzjDwq63t0nDyQD7SfhhUKgr7PQ==}
+    engines: {node: '>=18'}
 
   tinybench@2.9.0:
     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
@@ -12343,6 +12353,8 @@ snapshots:
       fs-constants: 1.0.0
       inherits: 2.0.4
       readable-stream: 3.6.2
+
+  textglide@0.2.0(patch_hash=aa3d579891a388be9a1b9afbe61afbc28715ba04758f54366822ce6237aa8be8): {}
 
   tinybench@2.9.0: {}
 

@@ -442,6 +442,10 @@ fn menus(front: Front, cx: &App) -> Vec<Menu> {
                 editor::actions::Copy,
                 OsAction::Copy,
             ),
+            MenuItem::action(
+                tc!("macOS menu bar", "Copy Without LaTeX"),
+                crate::pdf::CopyWithoutLatex,
+            ),
             MenuItem::os_action(
                 tc!("macOS menu bar", "Paste"),
                 editor::actions::Paste,

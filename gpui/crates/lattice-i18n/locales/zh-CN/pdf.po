@@ -18,6 +18,22 @@ msgstr "编译 {document}"
 msgid "Compile once to sync scrolling"
 msgstr "先编译一次，才能同步滚动"
 
+#: lattice-gpui/src/pdf/view/copying.rs
+msgid "Copied as text. Formulas not recognized: {0}"
+msgstr "已复制文字，{0} 条公式没认出"
+
+#: lattice-gpui/src/pdf/view/copying.rs
+msgid "Copied. Formulas as LaTeX: {0}"
+msgstr "已复制，{0} 条公式是 LaTeX"
+
+#: lattice-gpui/src/pdf/view/copying.rs
+msgid "Copied. Formulas as LaTeX: {0}, not recognized: {1}"
+msgstr "已复制，{0} 条公式是 LaTeX，{1} 条没认出"
+
+#: lattice-gpui/src/pdf/view/copying.rs
+msgid "Copy text only"
+msgstr "只复制文字"
+
 #: lattice-gpui/src/pdf/panel.rs
 msgid "Could not open the PDF in a new window"
 msgstr "无法在新窗口中打开 PDF"

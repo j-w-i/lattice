@@ -34,6 +34,23 @@ impl EditorPanel {
                 .any(|entry| matches!(entry, gpui::ClipboardEntry::String(_)))
     }
 
+    /// What ⌘V writes here of a copy from a PDF: in a `.tex` file, its prose
+    /// with `%`, `&`, `#` and `_` escaped.
+    pub fn pastes_pdf_copy(&self, cx: &App) -> Option<String> {
+        if !self.relative().to_ascii_lowercase().ends_with(".tex") {
+            return None;
+        }
+        let item = cx.read_from_clipboard()?;
+        // Only a string carries metadata, and only while its text is the one
+        // it was written with.
+        item.entries().iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::String(string) => {
+                Some(string.metadata_json::<crate::pdf::PdfCopy>()?.pdf_escaped)
+            }
+            _ => None,
+        })
+    }
+
     /// The editable figure ⌘V pastes here: a LaTeX file, and a manifest in the
     /// clipboard's HTML (`insert/editable_figure_paste.rs`).
     pub fn pastes_editable_figure(&self) -> Option<lattice_core::project::FigureManifest> {

@@ -35,7 +35,7 @@ The app Macs run. Read [`../gpui/README.md`](../gpui/README.md) first: it lists 
 | `gpui/crates/lattice-gpui/` | The app: window, panels, editor adapter, builds, Agent host, updater (`src/updater/`), the e2e scenario (`src/scenario/`). |
 | `gpui/crates/lattice-ui/` | Shared UI, icons, fonts and the design-system exports it is generated from. |
 | `gpui/crates/trellis/` | The port of Trellis to GPUI (GPL-3.0-or-later by author's written grant; see its `README.md`). |
-| `gpui/islands/` | The web pages the app embeds (`agent`, `latex`, `markdown`, `math`, `sheet`, `slides`, `shared`), built from `src/` by `gpui/script/build-islands`. A `src/` change to an editor can change an island: `pnpm signoff` lists which paths count. |
+| `gpui/islands/` | The web pages the app embeds (`agent`, `latex`, `markdown`, `math`, `sheet`, `slides`, `shared`), built from `src/` by `gpui/script/build-islands`, which also bundles `pdf-latex`: no page, but the Node helper that finds a PDF's formulas when text is copied from the native viewer (`gpui/crates/lattice-gpui/src/pdf/latex.rs`). A `src/` change to an editor can change an island: `pnpm signoff` lists which paths count. |
 | `gpui/patches/` | gpui-fast, gpui-component, gpui-base, gpui-webview and lb-wry (the Wry fork gpui-webview builds pages with): upstream source plus Lattice's diffs; `gpui/script/check-patches` keeps them so. |
 | `gpui/parity/`, `gpui/fixtures/` | The parity report and the e2e scenario's fixtures. |
 | `gpui/script/` | `fetch-pdfium`, `e2e`, `fmt`, `idle-guard`, `typing-guard`, `build-islands`, `check-patches`. |

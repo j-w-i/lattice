@@ -46,7 +46,9 @@
         "gpui/islands/latex/selection.ts",
         "gpui/islands/markdown/annotations.ts",
         "gpui/islands/markdown/proposal.tsx",
-        "gpui/islands/markdown/print.tsx"
+        "gpui/islands/markdown/print.tsx",
+        "gpui/islands/pdf-latex/helper.mjs",
+        "gpui/islands/pdf-latex/session.mjs"
       ],
       "project": ["src/**", "scripts/**", "tools/**"],
       // src/assets/fonts/reading-aids/reading-aids.css names these packages'

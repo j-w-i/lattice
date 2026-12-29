@@ -737,6 +737,10 @@ impl Render for EditorPanel {
                 } else if this.pastes_image(cx) {
                     cx.emit(EditorPanelEvent::PasteImage);
                     cx.stop_propagation();
+                } else if let Some(text) = this.pastes_pdf_copy(cx) {
+                    this.editor()
+                        .update(cx, |editor, cx| editor.insert(&text, window, cx));
+                    cx.stop_propagation();
                 }
             }))
             .size_full()

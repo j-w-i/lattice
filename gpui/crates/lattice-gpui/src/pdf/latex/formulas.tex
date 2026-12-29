@@ -1,0 +1,15 @@
+\documentclass{article}
+% No date or machine of the build in the file.
+\pdfinfoomitdate=1 \pdftrailerid{} \pdfsuppressptexinfo=-1
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=420pt,paperheight=240pt,margin=30pt]{geometry}
+\usepackage[hidelinks]{hyperref}
+\pagestyle{empty}
+\begin{document}
+\noindent A step keeps 50\% of the noise when $\beta_t = \frac{1}{2}$ holds\footnote{The note is here.} in the R\&D runs.
+We write $\alpha_t = 1 - \beta_t$ and draw $x_t$ from
+\begin{equation}
+  q(x_t \mid x_0) = \mathcal{N}(x_t; \sqrt{\bar\alpha_t}\, x_0, (1 - \bar\alpha_t) I),
+\end{equation}
+for every step $t \in \{1, \dots, T\}$, as in \texttt{item\char`\_3}, \#4.
+\end{document}

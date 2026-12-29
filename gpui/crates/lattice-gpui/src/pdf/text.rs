@@ -27,6 +27,9 @@ pub struct TextChar {
     pub size: f32,
     /// Where its baseline is, in points from the page's top.
     pub base: f32,
+    /// Where its glyph is drawn from, in the PDF's own space (from the
+    /// bottom left, the page not turned), which the formula finder reports in.
+    pub origin: (f32, f32),
     pub generated: bool,
 }
 
@@ -424,6 +427,7 @@ pub(super) mod tests {
                     y1: y0 + 10.,
                     size: 10.,
                     base: y0 + 8.,
+                    origin: (x0, 842. - (y0 + 8.)),
                     generated: false,
                 });
             }
@@ -437,6 +441,7 @@ pub(super) mod tests {
                         y1: 0.,
                         size: 0.,
                         base: 0.,
+                        origin: (0., 0.),
                         generated: true,
                     });
                 }

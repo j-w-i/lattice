@@ -53,6 +53,7 @@ mod tests {
             y1: y + 10.,
             size: 10.,
             base: y + 8.,
+            origin: (0., 0.),
             generated: false,
         }
     }
@@ -66,6 +67,7 @@ mod tests {
             y1: 0.,
             size: 0.,
             base: 0.,
+            origin: (0., 0.),
             generated: true,
         }
     }

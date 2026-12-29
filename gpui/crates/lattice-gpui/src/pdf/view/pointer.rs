@@ -175,6 +175,7 @@ impl PdfView {
             self.selection = None;
             cx.notify();
         } else if selected {
+            self.recognize_selection();
             // A drag or a Shift-click that selected text offers Annotate.
             self.offer_annotate(cx);
         }
@@ -286,7 +287,7 @@ impl PdfView {
             "c" | "x" if modifiers.secondary(cx) && !modifiers.shift && !modifiers.alt => {
                 if self.selection.is_some() {
                     cx.stop_propagation();
-                    self.copy_selection(cx);
+                    self.copy_selection(false, cx);
                 }
                 return;
             }
@@ -320,29 +321,6 @@ impl PdfView {
         // After the move: the reader's own scroll (`follow.rs`).
         self.after_hand(Hand::Key, cx);
         cx.notify();
-    }
-
-    /// Puts the selection's paragraphs (`copy_text`) on the clipboard, once
-    /// the pages it takes its words from have been read.
-    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(parts) = self.selected_parts_task(cx) else {
-            return;
-        };
-        let document = self.word_pages_task(cx);
-        cx.spawn(async move |_, cx| {
-            let (parts, document) = (parts.await, document.await);
-            let parts: Vec<_> = parts
-                .into_iter()
-                .map(|(_, text, range)| (text, range))
-                .collect();
-            let text = cx
-                .background_spawn(async move { copy_text(&parts, &document) })
-                .await;
-            if !text.is_empty() {
-                cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
-            }
-        })
-        .detach();
     }
 
     /// The selection as one stretch of text, what Find, notes and
@@ -380,7 +358,7 @@ impl PdfView {
     /// The pages whose words say how a copied line-end hyphen is read: the
     /// whole paper, or in a book only those around the selection, so that
     /// ⌘C does not wait on hundreds of pages.
-    fn word_pages_task(&mut self, cx: &mut Context<Self>) -> Task<Vec<Arc<PageText>>> {
+    pub(super) fn word_pages_task(&mut self, cx: &mut Context<Self>) -> Task<Vec<Arc<PageText>>> {
         const WHOLE: usize = 100;
         const AROUND: usize = 20;
         let texts = match (
@@ -437,6 +415,7 @@ impl PdfView {
             anchor: from,
             focus: to,
         });
+        self.recognize_selection();
         cx.notify();
     }
 

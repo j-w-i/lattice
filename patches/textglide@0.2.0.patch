@@ -1,0 +1,13 @@
+diff --git a/dist/latex/glyphs.js b/dist/latex/glyphs.js
+index 9c7e08d312b4f8ea7c27ff3088f21abd76dc16c4..b789dd82e5e206b27502cc4b4c167810161c3832 100644
+--- a/dist/latex/glyphs.js
++++ b/dist/latex/glyphs.js
+@@ -628,7 +628,7 @@ function mathItalics(glyphs, shapes) {
+     const words = [];
+     const next = (i) => {
+         const [a, b] = [glyphs[i], glyphs[i + 1]];
+-        return b && Math.abs(a.y - b.y) < 0.02 * a.size + 0.02 && Math.abs(a.size - b.size) < 0.02 * a.size ? (b.x0 - a.x1) / a.size : Infinity;
++        return a && b && Math.abs(a.y - b.y) < 0.02 * a.size + 0.02 && Math.abs(a.size - b.size) < 0.02 * a.size ? (b.x0 - a.x1) / a.size : Infinity;
+     };
+     glyphs.forEach((g, i) => {
+         // Computer Modern has other letters for formulas, so its italics are always words

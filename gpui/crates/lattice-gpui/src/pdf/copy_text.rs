@@ -11,12 +11,21 @@ use std::{collections::HashMap, ops::Range, sync::Arc, sync::LazyLock};
 
 use fancy_regex::Regex;
 
+use super::latex::Replacements;
 use super::text::{PageText, TextChar};
+
+/// Around an inline formula and around a display one while the paragraphs
+/// are put together: Unicode noncharacters, which no page's text means.
+const INLINE: char = '\u{fdd1}';
+const DISPLAY: char = '\u{fdd0}';
 
 /// Characters of one visual line.
 struct Row {
     page: usize,
+    /// The page's own characters, which the layout is read from.
     text: String,
+    /// What the copy takes of them: formulas written as LaTeX.
+    out: String,
     left: f32,
     right: f32,
     base: f32,
@@ -25,7 +34,7 @@ struct Row {
 }
 
 impl Row {
-    fn of(page: usize, chars: &[TextChar]) -> Option<Self> {
+    fn of(page: usize, chars: &[TextChar], out: String) -> Option<Self> {
         let glyphs: Vec<&TextChar> = chars
             .iter()
             .filter(|ch| ch.x1 > ch.x0 && ch.y1 > ch.y0 && !ch.ch.is_whitespace())
@@ -50,6 +59,7 @@ impl Row {
         Some(Self {
             page,
             text: chars.iter().map(|ch| ch.ch).collect(),
+            out,
             left: glyphs.iter().map(|ch| ch.x0).fold(f32::MAX, f32::min),
             right: glyphs.iter().map(|ch| ch.x1).fold(f32::MIN, f32::max),
             base,
@@ -66,20 +76,24 @@ fn median(values: impl Iterator<Item = f32>) -> Option<f32> {
 
 /// The rows of `range` on a page: a row ends where its line does, by the
 /// glyphs' bands or by PDFium's own line end.
-fn rows(page: usize, text: &PageText, range: Range<usize>) -> Vec<Row> {
+fn rows(page: usize, text: &PageText, range: Range<usize>, formulas: &Replacements) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for line in text.lines() {
         let line = line.start.max(range.start)..line.end.min(range.end);
         if line.is_empty() {
             continue;
         }
+        let mut at = line.start;
         for chars in text.chars[line].split(|ch| matches!(ch.ch, '\r' | '\n')) {
-            match Row::of(page, chars) {
+            let out = formulas.written(at, chars);
+            at += chars.len() + 1;
+            match Row::of(page, chars, out.clone()) {
                 Some(row) => rows.push(row),
                 // Spaces alone belong to the row before.
                 None => {
                     if let Some(last) = rows.last_mut() {
                         last.text.extend(chars.iter().map(|ch| ch.ch));
+                        last.out.push_str(&out);
                     }
                 }
             }
@@ -242,24 +256,33 @@ fn furniture(setting: &Setting, rows: &[Row]) -> (Range<usize>, Range<usize>) {
 }
 
 /// The paragraphs of the selected ranges, in reading order. `document` is the
-/// pages whose words say how a line-end hyphen is read.
-pub fn copy_text(parts: &[(Arc<PageText>, Range<usize>)], document: &[Arc<PageText>]) -> String {
+/// pages whose words say how a line-end hyphen is read. `formulas` says, part
+/// by part, what is written as LaTeX instead; empty, nothing is.
+pub fn copy_text(
+    parts: &[(Arc<PageText>, Range<usize>)],
+    document: &[Arc<PageText>],
+    formulas: &[Replacements],
+) -> Copied {
+    let none = Replacements::default();
     let pages: Vec<Vec<Row>> = parts
         .iter()
         .enumerate()
-        .map(|(page, (text, range))| rows(page, text, range.clone()))
+        .map(|(page, (text, range))| {
+            let formulas = formulas.get(page).unwrap_or(&none);
+            rows(page, text, range.clone(), formulas)
+        })
         .collect();
     let setting = Setting::of(&pages);
     // Margins come from whole pages, however little is selected.
     let whole: Vec<Vec<Row>> = parts
         .iter()
         .enumerate()
-        .map(|(page, (text, _))| rows(page, text, 0..text.chars.len()))
+        .map(|(page, (text, _))| rows(page, text, 0..text.chars.len(), &none))
         .collect();
     let words = Words::of(
         &document
             .iter()
-            .map(|text| rows(0, text, 0..text.chars.len()))
+            .map(|text| rows(0, text, 0..text.chars.len(), &none))
             .collect::<Vec<_>>(),
     );
 
@@ -285,7 +308,7 @@ pub fn copy_text(parts: &[(Arc<PageText>, Range<usize>)], document: &[Arc<PageTe
         for row in &rows[head.end..foot.start] {
             match last {
                 Some(last) if !breaks(&setting, &whole[row.page], last, row, floor) => {
-                    join(&mut paragraph, &row.text, &words);
+                    join(&mut paragraph, &row.out, &words);
                     if last.page != row.page || row.base < last.base - 1.5 * setting.leading {
                         floor = row.base;
                     } else if !setting.small(row) {
@@ -295,7 +318,7 @@ pub fn copy_text(parts: &[(Arc<PageText>, Range<usize>)], document: &[Arc<PageTe
                 _ => {
                     paragraphs.push(std::mem::take(&mut paragraph));
                     paragraphs.append(&mut aside);
-                    paragraph.push_str(&row.text);
+                    paragraph.push_str(&row.out);
                     floor = row.base;
                 }
             }
@@ -305,23 +328,70 @@ pub fn copy_text(parts: &[(Arc<PageText>, Range<usize>)], document: &[Arc<PageTe
     }
     paragraphs.push(paragraph);
     paragraphs.append(&mut aside);
-    paragraphs
+    let paragraphs = paragraphs
         .iter()
-        .map(|paragraph| {
+        .flat_map(|paragraph| {
+            let paragraph = paragraph.replace('\u{2}', "-");
+            // A display formula stands as a paragraph of its own.
             paragraph
-                .replace('\u{2}', "-")
-                .split_whitespace()
+                .split(DISPLAY)
+                .enumerate()
+                .map(|(at, piece)| {
+                    let piece = piece.split_whitespace().collect::<Vec<_>>().join(" ");
+                    match at % 2 {
+                        1 => format!("{DISPLAY}{piece}{DISPLAY}"),
+                        _ => piece,
+                    }
+                })
                 .collect::<Vec<_>>()
-                .join(" ")
         })
         .filter(|paragraph| !paragraph.is_empty())
         .collect::<Vec<_>>()
-        .join("\n\n")
+        .join("\n\n");
+    Copied::of(&paragraphs)
+}
+
+/// A copy's two readings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Copied {
+    pub text: String,
+    /// The same with what LaTeX would take for its own in the prose escaped,
+    /// for pasting into a `.tex` file.
+    pub escaped: String,
+}
+
+impl Copied {
+    fn of(marked: &str) -> Self {
+        let mut copied = Self::default();
+        let (mut inline, mut display) = (false, false);
+        for ch in marked.chars() {
+            match ch {
+                INLINE => inline = !inline,
+                DISPLAY => display = !display,
+                _ => {
+                    copied.text.push(ch);
+                    if !inline && !display && matches!(ch, '%' | '&' | '#' | '_') {
+                        copied.escaped.push('\\');
+                    }
+                    copied.escaped.push(ch);
+                }
+            }
+        }
+        copied
+    }
+}
+
+/// A formula as it goes into the marked paragraphs.
+pub(super) fn marked(tex: &str, display: bool) -> String {
+    match display {
+        true => format!("{DISPLAY}$${tex}$${DISPLAY}"),
+        false => format!("{INLINE}${tex}${INLINE}"),
+    }
 }
 
 /// The rows as one line; `None` for no rows.
 fn line_of(rows: &[Row]) -> Option<String> {
-    let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+    let texts: Vec<&str> = rows.iter().map(|row| row.out.as_str()).collect();
     (!texts.is_empty()).then(|| texts.join(" "))
 }
 
@@ -333,6 +403,10 @@ fn is_hyphen(ch: char) -> bool {
 /// Puts the line `next` on the paragraph.
 fn join(paragraph: &mut String, next: &str, words: &Words) {
     let next = next.trim_start();
+    // A row wholly inside a formula written further up.
+    if next.is_empty() {
+        return;
+    }
     let end = paragraph.trim_end().len();
     paragraph.truncate(end);
     let mut tail = paragraph.chars().rev();
@@ -341,7 +415,8 @@ fn join(paragraph: &mut String, next: &str, words: &Words) {
     if cut == Some('\u{ad}') && starts.is_some_and(char::is_alphanumeric) {
         paragraph.pop();
     } else if cut.is_some_and(is_hyphen)
-        && before.is_some_and(char::is_alphanumeric)
+        // "$K$-" ends a line as "K-" would.
+        && before.is_some_and(|ch| ch.is_alphanumeric() || ch == INLINE)
         && starts.is_some_and(char::is_alphanumeric)
         && !is_suspended(paragraph, next)
     {
@@ -525,6 +600,7 @@ mod tests {
                     y1,
                     size,
                     base,
+                    origin: (x0, 842. - base),
                     generated: next() == "1",
                 }
             })
@@ -545,7 +621,8 @@ mod tests {
             .chain(document)
             .map(|&page| page.clone())
             .collect();
-        copy_text(&parts, &document)
+        copy_text(&parts, &document, &[])
+            .text
             .split("\n\n")
             .map(str::to_string)
             .collect()
@@ -651,7 +728,7 @@ mod tests {
             let text = Arc::new(page(&lines));
             let len = text.chars.len();
             assert_eq!(
-                copy_text(&[(text.clone(), 0..len)], &[text]),
+                copy_text(&[(text.clone(), 0..len)], &[text], &[]).text,
                 copied,
                 "{lines:?}"
             );
@@ -714,7 +791,7 @@ mod tests {
             let (letters, hyphens) = count(&mut selected());
             let breaks = selected().filter(|&ch| ch == '\n').count() + parts.len();
             let document: Vec<_> = parts.iter().map(|(page, _)| page.clone()).collect();
-            let copied = copy_text(&parts, &document);
+            let copied = copy_text(&parts, &document, &[]).text;
             let (out, kept) = count(&mut copied.chars());
             let ranges: Vec<_> = parts.iter().map(|(_, range)| range).collect();
             assert_eq!(out, letters, "case {case}: {ranges:?}");

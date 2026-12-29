@@ -55,6 +55,11 @@ msgstr "拷贝"
 
 #: lattice-gpui/src/shell/menus.rs
 msgctxt "macOS menu bar"
+msgid "Copy Without LaTeX"
+msgstr "复制纯文字"
+
+#: lattice-gpui/src/shell/menus.rs
+msgctxt "macOS menu bar"
 msgid "Cut"
 msgstr "剪切"
 

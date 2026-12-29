@@ -48,9 +48,10 @@ Copyright (c) 2026 Anomaly
 
 Licensed under the MIT License or the Apache License, Version 2.0, at your option. Lattice uses it under the MIT License, whose text is that given for Cuelume above with this copyright line in place of Cuelume's.
 
-## textglide (copying text from a PDF in the GPUI app, `gpui/crates/lattice-gpui/src/pdf/copy_text.rs`)
+## textglide (copying text from a PDF in the GPUI app)
 
-Which hyphen at the end of a line a copy from the PDF keeps follows the rules of [textglide](https://github.com/exezbcz/textglide) 0.2.0 (`text.ts`), rewritten in Rust, with its compound-word pattern copied.
+Which hyphen at the end of a line a copy from the PDF keeps follows the rules of [textglide](https://github.com/exezbcz/textglide) 0.2.0 (`text.ts`), rewritten in Rust, with its compound-word pattern copied (`gpui/crates/lattice-gpui/src/pdf/copy_text.rs`).
+Which characters are a formula, and the LaTeX for it, come from textglide's own `textglide/latex`, bundled with its glyph code into the app's formula helper (`gpui/islands/pdf-latex/`) with one guard added (`patches/textglide@0.2.0.patch`).
 
 Copyright (c) 2026 Ondřej Pulc
 

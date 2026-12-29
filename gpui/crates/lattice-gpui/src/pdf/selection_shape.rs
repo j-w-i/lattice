@@ -437,6 +437,7 @@ mod tests {
                     y1,
                     size: 10.,
                     base: y1,
+                    origin: (0., 0.),
                     generated: false,
                 }
             })
