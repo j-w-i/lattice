@@ -117,8 +117,9 @@ fn command_letters(name: &str) -> &str {
 /// and `tex` must have one for each.
 pub(super) fn same_letters<'a>(tex: &str, shown: impl Iterator<Item = &'a TextChar>) -> bool {
     let shown: Vec<&TextChar> = shown.collect();
-    // The checks below compare glyphs with each other, on the copy's own
-    // time and past the helper's deadline; no formula of a page is this long.
+    // The checks below compare glyphs with each other, on the copy's own time,
+    // where the helper's deadline does not reach, and a PDF may claim any
+    // length for a formula. A longer one keeps the page's characters.
     if shown.len() > 512 || tex.len() > 8192 {
         return false;
     }

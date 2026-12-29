@@ -575,6 +575,9 @@ fn a_fraction_is_written_the_right_way_up() {
     };
     assert!(same(&"x".repeat(512), &line(512)));
     assert!(!same(&"x".repeat(513), &line(513)));
+    let spaced = |length: usize| format!("x{}", " ".repeat(length - 1));
+    assert!(same(&spaced(8192), &line(1)));
+    assert!(!same(&spaced(8193), &line(1)));
 }
 
 // The ask: a paste adds backslashes to the text on the clipboard and nothing
