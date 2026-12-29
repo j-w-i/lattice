@@ -77,6 +77,9 @@ fn median(values: impl Iterator<Item = f32>) -> Option<f32> {
 /// glyphs' bands or by PDFium's own line end.
 fn rows(page: usize, text: &PageText, range: Range<usize>, formulas: &Replacements) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
+    // Words before the first row: a formula whose only character here is one
+    // PDFium gives no box.
+    let (mut lead, mut lead_out) = (String::new(), String::new());
     for line in text.lines() {
         let line = line.start.max(range.start)..line.end.min(range.end);
         if line.is_empty() {
@@ -93,16 +96,41 @@ fn rows(page: usize, text: &PageText, range: Range<usize>, formulas: &Replacemen
             let out = formulas.written(at, chars);
             at = end + 1;
             match Row::of(page, chars, out.clone()) {
-                Some(row) => rows.push(row),
+                Some(mut row) => {
+                    row.text.insert_str(0, &std::mem::take(&mut lead));
+                    row.out.insert_str(0, &std::mem::take(&mut lead_out));
+                    rows.push(row);
+                }
                 // Spaces alone belong to the row before.
                 None => {
-                    if let Some(last) = rows.last_mut() {
-                        last.text.extend(chars.iter().map(|ch| ch.ch));
-                        last.out.push_str(&out);
+                    let text = chars.iter().map(|ch| ch.ch);
+                    match rows.last_mut() {
+                        Some(last) => {
+                            last.text.extend(text);
+                            last.out.push_str(&out);
+                        }
+                        None => {
+                            lead.extend(text);
+                            lead_out.push_str(&out);
+                        }
                     }
                 }
             }
         }
+    }
+    // The selection has nothing else on this page.
+    if !lead_out.trim().is_empty()
+        && let Some(first) = text.chars.get(range.start)
+    {
+        rows.push(Row {
+            page,
+            text: lead,
+            out: lead_out,
+            left: 0.,
+            right: 0.,
+            base: first.base,
+            size: first.size,
+        });
     }
     rows
 }

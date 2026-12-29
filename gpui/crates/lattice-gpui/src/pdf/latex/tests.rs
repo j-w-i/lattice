@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::super::copied::escaped;
+use super::super::copied::{DISPLAY, INLINE, escaped};
 use super::super::copy_text::copy_text;
 use super::super::text::{PageText, TextChar};
 use super::*;
@@ -168,6 +168,19 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
     );
     assert!(written.contains("(7)"), "{what}: {written}");
     assert_eq!(taken.missed.len(), 0, "{what}");
+
+    // The same list with its label hung further out than a word's space.
+    let (mut page, found, _) = page_of("columns");
+    let line = page.chars.iter().find(|ch| ch.ch == 'T').unwrap().clone();
+    for ch in &mut Arc::make_mut(&mut page).chars {
+        if ch.base == line.base && ch.x0 >= line.x0 {
+            ch.x0 += 10.;
+            ch.x1 += 10.;
+            ch.origin.0 += 10.;
+        }
+    }
+    let (written, _) = copied(&page, &found);
+    assert!(written.contains("(2)"), "{what}: {written}");
 }
 
 // The ask: a copy loses no character. A math font without a Unicode map puts
@@ -176,18 +189,32 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
 #[test]
 fn a_formula_that_begins_on_a_line_ends_code_is_copied() {
     let (mut page, mut found, what) = page_of("greek");
+    let (x, y, _) = found.formulas[0].glyphs[0];
     let lead = page
         .chars
         .iter()
-        .position(|ch| ch.ch == '\u{f}' && !ch.generated)
-        .expect("the excerpt's ε");
-    Arc::make_mut(&mut page).chars[lead].ch = '\r';
+        .position(|ch| (ch.origin.0 - x).abs() < 0.5 && (ch.origin.1 - y).abs() < 0.5)
+        .expect("the formula's ε");
+    // PDFium's line ends have no box.
+    let ch = &mut Arc::make_mut(&mut page).chars[lead];
+    (ch.ch, ch.x0, ch.y0, ch.x1, ch.y1) = ('\r', 0., 0., 0., 0.);
     found.formulas[0].tex = found.formulas[0].tex.replace("epsilon", "gamma");
+    let formula = r"$\boldsymbol{\gamma} \sim \mathcal{N}(\mathbf{0}, \mathbf{I})$";
     let (written, _) = copied(&page, &found);
-    assert!(
-        written.contains(r"$\boldsymbol{\gamma} \sim \mathcal{N}(\mathbf{0}, \mathbf{I})$"),
-        "{what}: {written:?}"
-    );
+    assert!(written.contains(formula), "{what}: {written:?}");
+    // And where the selection starts on it with nothing else on its line, the
+    // words before it a line up.
+    for ch in &mut Arc::make_mut(&mut page).chars[..lead] {
+        if ch.has_box() {
+            ch.y0 -= 20.;
+            ch.y1 -= 20.;
+            ch.base -= 20.;
+        }
+    }
+    let range = lead..page.chars.len();
+    let taken = replacements(&page, &range, &found);
+    let text = copy_text(&[(page.clone(), range)], &[page], &[taken]).text;
+    assert!(text.starts_with(formula), "{what}: {text:?}");
 }
 
 // The ask: an older paper's math fonts give PDFium control codes for Greek
@@ -291,30 +318,27 @@ fn a_selection_takes_only_the_formulas_it_holds_whole() {
             .collect();
         assert_eq!(taken.count, whole.len(), "{range:?}");
 
-        let written = taken.written(range.start, &page.chars[range.clone()]);
-        let mut rest = written.as_str();
-        let mut kept = String::new();
-        for &at in &whole {
-            let marked = match WRITTEN[at].strip_prefix("$$") {
-                Some(tex) => marked(tex.strip_suffix("$$").unwrap(), true),
-                None => marked(WRITTEN[at].trim_matches('$'), false),
-            };
-            let (before, after) = rest
-                .split_once(&marked)
-                .unwrap_or_else(|| panic!("{range:?} lacks {}", WRITTEN[at]));
-            kept.push_str(before);
-            rest = after;
-        }
-        kept.push_str(rest);
-        let prose: String = range
+        // Each whole formula where its first character stood, in place of
+        // its characters and, a display's, of its number.
+        let expected: String = range
             .clone()
-            .filter(|index| !whole.iter().any(|&at| own[at].contains(index)))
-            .filter(|index| !(whole.contains(&display) && (number..number + 3).contains(index)))
-            .map(|index| page.chars[index].ch)
+            .map(
+                |index| match whole.iter().find(|&&at| own[at].contains(&index)) {
+                    Some(&at) if own[at][0] == index => WRITTEN[at].to_string(),
+                    Some(_) => String::new(),
+                    None if whole.contains(&display) && (number..number + 3).contains(&index) => {
+                        String::new()
+                    }
+                    None => page.chars[index].ch.to_string(),
+                },
+            )
             .collect();
+        let written = taken
+            .written(range.start, &page.chars[range.clone()])
+            .replace([INLINE, DISPLAY], "");
         // The blanks inside a formula leave with it.
         let visible = |text: &str| text.split_whitespace().collect::<String>();
-        assert_eq!(visible(&kept), visible(&prose), "{range:?}");
+        assert_eq!(visible(&written), visible(&expected), "{range:?}");
     }
 }
 
@@ -379,6 +403,38 @@ fn latex_with_the_pages_letters_in_another_order_is_not_written() {
         let taken = replacements(&page, &(0..page.chars.len()), &found);
         assert_eq!((taken.count, taken.missed.len()), (0, 1), "{what}: {tex}");
     }
+}
+
+// The ask: an index is no digit of the number beside it. "x_1 = 12" is not
+// "x_1 = 21", though "1" then "2" can be picked out of "x121", nor is
+// "x_{12} = 21" the "x_{21} = 21" its line's "21" can be borrowed from.
+#[test]
+fn a_scripts_digits_stand_for_no_digit_on_the_line() {
+    let line = |text: &str, index: &str| {
+        let set = |(at, ch): (usize, char), size: f32, base: f32| TextChar {
+            ch,
+            x0: at as f32 * 6.,
+            x1: at as f32 * 6. + 5.,
+            y0: base - size,
+            y1: base,
+            size,
+            base,
+            origin: (at as f32 * 6., base),
+            generated: false,
+        };
+        let main = text.chars().enumerate().map(|one| set(one, 10., 100.));
+        let small = index.chars().enumerate().map(|one| set(one, 7., 102.));
+        main.chain(small).collect::<Vec<_>>()
+    };
+    let same = |tex: &str, chars: &[TextChar]| same_letters(tex, chars.iter());
+    let one = line("x=12", "1");
+    assert!(same("x_1 = 12", &one));
+    assert!(!same("x_1 = 21", &one));
+    let two = line("x=21", "12");
+    assert!(same("x_{12} = 21", &two));
+    assert!(!same("x_{21} = 21", &two));
+    // A fraction's parts are set small in a line, full size in a display.
+    assert!(same(r"\frac{a}{2} + x_{\mathrm{m}}", &line("+x", "a2m")));
 }
 
 // The ask: a paste adds backslashes to the text on the clipboard and nothing

@@ -36,7 +36,7 @@ pub struct PdfWindow {
     _subscription: gpui::Subscription,
     _placed: gpui::Subscription,
     /// A copy made here says so here.
-    notices: Option<(Entity<NoticeStack>, gpui::Subscription)>,
+    notices: Entity<NoticeStack>,
 }
 
 impl PdfWindow {
@@ -122,8 +122,8 @@ impl PdfWindow {
                     }
                 });
                 let placed = project.clone();
-                let notices = crate::notices::stack(cx)
-                    .map(|stack| (stack.clone(), cx.observe(&stack, |_, _, cx| cx.notify())));
+                let notices = crate::notices::new_stack(cx);
+                view.update(cx, |view, _| view.show_copies_in(notices.clone()));
                 PdfWindow {
                     notices,
                     view,
@@ -261,10 +261,6 @@ impl Render for PdfWindow {
             .bg(palette.editor)
             .text_color(palette.text)
             .child(self.view.clone())
-            .children(
-                self.notices
-                    .as_ref()
-                    .map(|(stack, _)| deferred(stack.clone()).with_priority(TOAST_PRIORITY)),
-            )
+            .child(deferred(self.notices.clone()).with_priority(TOAST_PRIORITY))
     }
 }

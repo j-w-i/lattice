@@ -310,7 +310,16 @@ pub fn install(cx: &mut App) -> Entity<NoticeStack> {
     if let Some(center) = cx.try_global::<NoticeCenter>() {
         return center.0.clone();
     }
-    let stack = cx.new(|cx| NoticeStack {
+    let stack = new_stack(cx);
+    cx.set_global(NoticeCenter(stack.clone()));
+    stack::bind_keys(&stack, cx);
+    stack
+}
+
+/// A stack of its own, for what belongs to one other window: only what
+/// [`show_in`] gives it shows there.
+pub fn new_stack(cx: &mut App) -> Entity<NoticeStack> {
+    cx.new(|cx| NoticeStack {
         shown: Vec::new(),
         leaving: Vec::new(),
         next_id: 0,
@@ -323,19 +332,16 @@ pub fn install(cx: &mut App) -> Entity<NoticeStack> {
         _activation: Vec::new(),
         swipe: None,
         _clock: None,
-    });
-    cx.set_global(NoticeCenter(stack.clone()));
-    stack::bind_keys(&stack, cx);
-    stack
-}
-
-/// The stack, for another window than the shell's to draw.
-pub fn stack(cx: &App) -> Option<Entity<NoticeStack>> {
-    cx.try_global::<NoticeCenter>()
-        .map(|center| center.0.clone())
+    })
 }
 
 pub fn show(notice: Notice, cx: &mut App) {
+    let stack = install(cx);
+    show_in(&stack, notice, cx);
+}
+
+/// [`show`] in `stack` rather than the shell's.
+pub fn show_in(stack: &Entity<NoticeStack>, notice: Notice, cx: &mut App) {
     // Every notice goes to stderr too, at its level, for a scripted run's
     // output. Its entry in the app's log is the one added below, under its
     // source and key: captured as well, a warning or an error would be a
@@ -357,7 +363,6 @@ pub fn show(notice: Notice, cx: &mut App) {
                 .unwrap_or_default()
         );
     });
-    let stack = install(cx);
     let key = notice.dedupe_key();
     // The app's log keeps it too; a repeat of a notice still showing under
     // its key updates the entry it logged.
@@ -468,6 +473,15 @@ fn dismiss_where(matches: impl Fn(&str) -> bool, cx: &mut App) {
         return;
     };
     let stack = center.0.clone();
+    take_down_where(&stack, matches, cx);
+}
+
+/// [`dismiss`] in a stack [`new_stack`] made.
+pub fn dismiss_in(stack: &Entity<NoticeStack>, key: &str, cx: &mut App) {
+    take_down_where(stack, |shown| shown == key, cx);
+}
+
+fn take_down_where(stack: &Entity<NoticeStack>, matches: impl Fn(&str) -> bool, cx: &mut App) {
     stack.update(cx, |stack, cx| {
         let ids: Vec<usize> = stack
             .shown

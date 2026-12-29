@@ -5,16 +5,19 @@
 use std::{
     collections::HashMap,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use futures::{FutureExt as _, future::join_all};
+use futures::{
+    FutureExt as _,
+    future::{Either, join_all, select},
+};
 use lattice_ui::components::ToastLevel;
 use serde::{Deserialize, Serialize};
 
 use super::pointer::SelectedParts;
 use super::*;
-use crate::notices::{self, Notice, NoticeAction};
+use crate::notices::{self, Notice, NoticeAction, NoticeStack};
 use crate::pdf::copied::Copied;
 use crate::pdf::latex::{self, PAGE_TIMEOUT, PageFormulas, Reading, Replacements};
 
@@ -49,24 +52,33 @@ pub(crate) struct PdfCopy {
 struct Request {
     number: u64,
     change: Option<i64>,
+    /// What it held, only where the system counts no changes: reading it
+    /// loads whatever is there, a screenshot's pixels too.
     held: Option<ClipboardItem>,
 }
 
 impl Request {
     fn new(cx: &App) -> Self {
+        let number = COPIES.fetch_add(1, Ordering::Relaxed) + 1;
+        let (change, held) = Self::clipboard(cx);
         Self {
-            number: COPIES.fetch_add(1, Ordering::Relaxed) + 1,
-            change: crate::native::clipboard_change_count(),
-            held: cx.read_from_clipboard(),
+            number,
+            change,
+            held,
         }
+    }
+
+    fn clipboard(cx: &App) -> (Option<i64>, Option<ClipboardItem>) {
+        let change = crate::native::clipboard_change_count();
+        let held = change.is_none().then(|| cx.read_from_clipboard()).flatten();
+        (change, held)
     }
 
     /// Writes `copied`, unless a later copy was asked for or something else,
     /// the same words even, has reached the clipboard since.
     fn write(&mut self, copied: &Copied, cx: &mut App) -> bool {
         if COPIES.load(Ordering::Relaxed) != self.number
-            || crate::native::clipboard_change_count() != self.change
-            || cx.read_from_clipboard() != self.held
+            || Self::clipboard(cx) != (self.change, self.held.clone())
         {
             return false;
         }
@@ -76,8 +88,7 @@ impl Request {
                 pdf_escapes: copied.escapes.clone(),
             },
         ));
-        self.change = crate::native::clipboard_change_count();
-        self.held = cx.read_from_clipboard();
+        (self.change, self.held) = Self::clipboard(cx);
         true
     }
 }
@@ -86,7 +97,10 @@ impl Request {
 #[derive(Default)]
 pub(super) struct Formulas {
     document: Option<Arc<latex::Document>>,
-    pages: HashMap<usize, Reading>,
+    /// Each page's reading, and when it was asked for.
+    pages: HashMap<usize, (Instant, Reading)>,
+    /// Where a copy made here says so, in a window of the PDF's own.
+    notices: Option<Entity<NoticeStack>>,
     /// The unrecognized formulas of a copy while its notice shows.
     missed: Option<Missed>,
 }
@@ -109,7 +123,7 @@ impl PdfView {
     }
 
     /// Asks for the formulas of the selection's pages not yet read.
-    pub(super) fn recognize_selection(&mut self) -> Vec<(usize, Reading)> {
+    pub(super) fn recognize_selection(&mut self) -> Vec<(usize, Instant, Reading)> {
         let Some(selection) = self.selection.filter(|selection| !selection.is_empty()) else {
             return Vec::new();
         };
@@ -123,26 +137,24 @@ impl PdfView {
         let ((from, _), (to, _)) = selection.ordered();
         let pages = from..(to + 1).min(from + MOST_PAGES);
         // Readings still queued for pages no longer selected are not wanted.
-        self.formulas.pages.retain(|page, reading| {
+        self.formulas.pages.retain(|page, (_, reading)| {
             pages.contains(page) || reading.clone().now_or_never().is_some()
         });
         pages
             .map(|page| {
                 // One that failed, a slow page on a busy machine say, is
                 // tried again.
-                let failed =
-                    self.formulas.pages.get(&page).is_some_and(|reading| {
-                        matches!(reading.clone().now_or_never(), Some(None))
-                    });
+                let failed = self.formulas.pages.get(&page).is_some_and(|(_, reading)| {
+                    matches!(reading.clone().now_or_never(), Some(None))
+                });
                 if failed {
                     self.formulas.pages.remove(&page);
                 }
-                let reading = self
-                    .formulas
-                    .pages
-                    .entry(page)
-                    .or_insert_with(|| latex::recognize(document.clone(), page));
-                (page, reading.clone())
+                let (asked, reading) =
+                    self.formulas.pages.entry(page).or_insert_with(|| {
+                        (Instant::now(), latex::recognize(document.clone(), page))
+                    });
+                (page, *asked, reading.clone())
             })
             .collect()
     }
@@ -163,17 +175,38 @@ impl PdfView {
         let mut request = Request::new(cx);
         // The notice and its dashed lines are an earlier copy's.
         notices::dismiss(NOTICE, cx);
+        if let Some(stack) = &self.formulas.notices {
+            notices::dismiss_in(stack, NOTICE, cx);
+        }
         let shown = self.latex_document();
+        // A page has a second from when it was asked for, its turn in the
+        // queue included; one that is later keeps its characters.
+        let ready: Vec<_> = readings
+            .iter()
+            .map(|(page, _, reading)| (*page, reading.clone().now_or_never()))
+            .collect();
+        let pending = ready.iter().filter(|(_, found)| found.is_none()).count();
+        let executor = cx.background_executor().clone();
+        let in_time = join_all(readings.iter().map(|(page, asked, reading)| {
+            let left = (*asked + PAGE_TIMEOUT).saturating_duration_since(Instant::now());
+            let (page, reading) = (*page, reading.clone());
+            let done = reading.clone().now_or_never();
+            let late = executor.timer(left);
+            async move {
+                let found = match done {
+                    Some(found) => Some(found),
+                    None => match select(reading, late).await {
+                        Either::Left((found, _)) => Some(found),
+                        Either::Right(_) => None,
+                    },
+                };
+                (page, found)
+            }
+        }));
+        // Now, so that the deadlines hold while the words are read.
+        let in_time = executor.spawn(in_time);
         cx.spawn(async move |this, cx| {
             let (parts, document) = (Arc::new(parts.await), Arc::new(document.await));
-            let found = || -> Vec<_> {
-                readings
-                    .iter()
-                    .map(|(page, reading)| (*page, reading.clone().now_or_never()))
-                    .collect()
-            };
-            let ready = found();
-            let pending = ready.iter().filter(|(_, found)| found.is_none()).count();
             let executor = cx.background_executor().clone();
             let compose = |found: Vec<(usize, Option<Option<Arc<PageFormulas>>>)>| {
                 let (parts, document) = (parts.clone(), document.clone());
@@ -184,26 +217,29 @@ impl PdfView {
                 executor.spawn(async move { compose(&parts, &document, &found) })
             };
             let first = compose(if pending > 0 { Vec::new() } else { ready }).await;
-            if first.copied.text.is_empty() || !cx.update(|cx| request.write(&first.copied, cx)) {
+            // A formula alone may have no characters of its own to show
+            // until it is read.
+            let nothing = first.copied.text.is_empty();
+            if nothing && pending == 0
+                || !nothing && !cx.update(|cx| request.write(&first.copied, cx))
+            {
                 return;
             }
             let last = if pending > 0 {
-                // A page takes a second at most, its turn in the queue
-                // included; one that is later keeps its characters.
-                let all = join_all(readings.iter().map(|(_, reading)| reading.clone()));
-                let timer = cx
-                    .background_executor()
-                    .timer(PAGE_TIMEOUT * u32::try_from(pending).unwrap_or(u32::MAX));
-                futures::future::select(all, timer).await;
-                let found = found();
+                let found = in_time.await;
                 this.update(cx, |this, _| {
-                    for (page, _) in found.iter().filter(|(_, found)| found.is_none()) {
-                        this.formulas.pages.remove(page);
+                    // Only this copy's own readings: the page may be another
+                    // document's by now.
+                    for ((page, _, waited), (_, found)) in readings.iter().zip(&found) {
+                        let held = this.formulas.pages.get(page);
+                        if found.is_none() && held.is_some_and(|(_, held)| held.ptr_eq(waited)) {
+                            this.formulas.pages.remove(page);
+                        }
                     }
                 })
                 .ok();
                 let last = compose(found).await;
-                if !cx.update(|cx| request.write(&last.copied, cx)) {
+                if last.copied.text.is_empty() || !cx.update(|cx| request.write(&last.copied, cx)) {
                     return;
                 }
                 last
@@ -276,7 +312,15 @@ impl PdfView {
                 .detach();
             }));
         }
-        notices::show(notice, cx);
+        match &self.formulas.notices {
+            Some(stack) => notices::show_in(stack, notice, cx),
+            None => notices::show(notice, cx),
+        }
+    }
+
+    /// Says what is copied here in `stack`, the view's own window's.
+    pub(in crate::pdf) fn show_copies_in(&mut self, stack: Entity<NoticeStack>) {
+        self.formulas.notices = Some(stack);
     }
 
     fn clear_missed(&mut self, number: u64, cx: &mut Context<Self>) {

@@ -189,7 +189,7 @@ impl Claim {
             return;
         };
         let held = self.chars.keys().map(|&index| &page.chars[index]);
-        let (x0, y0, x1, y1) = held.fold(
+        let (x0, y0, x1, y1) = held.filter(|ch| ch.has_box()).fold(
             (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
             |(x0, y0, x1, y1), ch| (x0.min(ch.x0), y0.min(ch.y0), x1.max(ch.x1), y1.max(ch.y1)),
         );
@@ -222,12 +222,14 @@ impl Claim {
     }
 
     /// The equation numbers textglide did not take for part of a display
-    /// formula: "(4)" set apart at the right of one of its lines. A number
-    /// is another's, a list's label in the next column say, when something
-    /// stands between it and the formula or follows close behind it, or
-    /// when two candidates do not end flush with each other.
+    /// formula: "(4)" set apart at the right of one of its lines, ending
+    /// where the text of the formula's own column does. Any other is
+    /// another's, a list's label in the next column say, or cannot be told
+    /// from one, and stays; so does a candidate with something between it
+    /// and the formula or close behind it, or two that do not end flush.
     fn numbers_beside(&self, page: &PageText, claimed: &HashSet<usize>) -> HashSet<usize> {
         let held = || self.chars.keys().map(|&index| &page.chars[index]);
+        let left = held().map(|ch| ch.x0).fold(f32::MAX, f32::min);
         let right = held().map(|ch| ch.x1).fold(f32::MIN, f32::max);
         let top = held().map(|ch| ch.base).fold(f32::MAX, f32::min);
         let bottom = held().map(|ch| ch.base).fold(f32::MIN, f32::max);
@@ -241,18 +243,32 @@ impl Claim {
             })
             .collect();
         beside.sort_by(|(_, a), (_, b)| a.base.total_cmp(&b.base).then(a.x0.total_cmp(&b.x0)));
+        // Lines of text that run over or under the formula: its column's.
+        let mut set: Vec<&TextChar> = shown().map(|(_, ch)| ch).collect();
+        set.sort_by(|a, b| a.base.total_cmp(&b.base).then(a.x0.total_cmp(&b.x0)));
+        let column: Vec<(f32, f32)> = set
+            .chunk_by(|a, b| (b.base - a.base).abs() < 0.5 && b.x0 - a.x1 < a.size)
+            .filter(|line| line[0].x0 < right && line[line.len() - 1].x1 > left)
+            .map(|line| (line[0].base, line[line.len() - 1].x1))
+            .collect();
+        let flush = |last: &TextChar| {
+            column
+                .iter()
+                .any(|&(base, x1)| (base - last.base).abs() > 0.5 && (x1 - last.x1).abs() < 2.)
+        };
         // Words set close together are read as one.
         let numbers: Vec<_> = beside
             .chunk_by(|(_, a), (_, b)| (b.base - a.base).abs() < 0.5 && b.x0 - a.x1 < a.size)
             .filter(|word| is_equation_number(word.iter().map(|(_, ch)| ch.ch)))
             .filter(|word| {
                 let (first, last) = (word[0].1, word[word.len() - 1].1);
-                !shown().any(|(index, ch)| {
-                    let level = (ch.base - first.base).abs() < 0.5;
-                    let between = ch.x0 >= right && ch.x1 <= first.x0 + 0.1;
-                    let behind = ch.x0 >= last.x1 - 0.1 && ch.x0 - last.x1 < last.size;
-                    level && (between || behind) && !word.iter().any(|&(own, _)| own == index)
-                })
+                flush(last)
+                    && !shown().any(|(index, ch)| {
+                        let level = (ch.base - first.base).abs() < 0.5;
+                        let between = ch.x0 >= right && ch.x1 <= first.x0 + 0.1;
+                        let behind = ch.x0 >= last.x1 - 0.1 && ch.x0 - last.x1 < last.size;
+                        level && (between || behind) && !word.iter().any(|&(own, _)| own == index)
+                    })
             })
             .collect();
         let edge = |word: &&[(usize, &TextChar)]| word[word.len() - 1].1.x1;
@@ -514,7 +530,8 @@ fn joined(mut pieces: Vec<Piece>, page: &PageText) -> Vec<Piece> {
 
 /// The ink's box of a claim's characters.
 fn bounds(claim: &Claim, page: &PageText) -> (f32, f32, f32, f32) {
-    claim.chars.keys().map(|&index| &page.chars[index]).fold(
+    let held = claim.chars.keys().map(|&index| &page.chars[index]);
+    held.filter(|ch| ch.has_box()).fold(
         (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
         |(x0, y0, x1, y1), ch| (x0.min(ch.x0), y0.min(ch.y0), x1.max(ch.x1), y1.max(ch.y1)),
     )
