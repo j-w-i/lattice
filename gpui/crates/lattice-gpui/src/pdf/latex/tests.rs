@@ -84,7 +84,12 @@ fn excerpt(name: &str) -> (String, Replacements, String) {
 fn copied(page: &Arc<PageText>, found: &PageFormulas) -> (String, Replacements) {
     let range = 0..page.chars.len();
     let taken = replacements(page, &range, found);
-    let text = copy_text(&[(page.clone(), range.clone())], &[page.clone()], &[taken]).text;
+    let text = copy_text(
+        &[(page.clone(), range.clone())],
+        std::slice::from_ref(page),
+        &[taken],
+    )
+    .text;
     (text, replacements(page, &range, found))
 }
 
@@ -171,7 +176,7 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
 
     // The same list with its label hung further out than a word's space.
     let (mut page, found, _) = page_of("columns");
-    let line = page.chars.iter().find(|ch| ch.ch == 'T').unwrap().clone();
+    let line = *page.chars.iter().find(|ch| ch.ch == 'T').unwrap();
     for ch in &mut Arc::make_mut(&mut page).chars {
         if ch.base == line.base && ch.x0 >= line.x0 {
             ch.x0 += 10.;
@@ -196,7 +201,7 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
     let head = own('a').x0 + own('c').x1 - end;
     let step = (end - head) / 37.;
     let heading = (0..37).map(|at| {
-        let mut ch = line.clone();
+        let mut ch = line;
         (ch.x0, ch.x1) = (head + at as f32 * step, head + (at + 1) as f32 * step);
         (ch.y0, ch.y1, ch.base) = (92., 102., 100.);
         ch.origin = (ch.x0, 100.);
@@ -210,7 +215,7 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
     let margin = page.chars.iter().map(|ch| ch.x0).fold(f32::MAX, f32::min);
     let step = (end - margin) / 60.;
     let caption = (0..60).map(|at| {
-        let mut ch = line.clone();
+        let mut ch = line;
         (ch.x0, ch.x1) = (margin + at as f32 * step, margin + (at + 1) as f32 * step);
         (ch.y0, ch.y1, ch.base) = (72., 82., 80.);
         ch.origin = (ch.x0, 80.);
