@@ -136,41 +136,54 @@ pub(super) fn same_letters<'a>(tex: &str, shown: impl Iterator<Item = &'a TextCh
 }
 
 /// TeX writes a line from left to right, so what stands on one baseline
-/// comes in `tex` in that order: "x = 21" is not "x = 12". A full-size glyph
-/// is never a script's, nor a small one a letter only full size can set, or
-/// "x_1 = 21" would borrow its index's "1" for the "x = 12" on the line. A
-/// script's glyph stands lowered or raised as `tex` writes it, or "x_2^1"
-/// would pass for "x_1^2".
-fn in_order(in_tex: &[(char, Setting)], mut shown: Vec<&TextChar>) -> bool {
+/// comes in `tex` in that order: "x = 21" is not "x = 12". A script set after
+/// its letter is read with that letter's line, or "x_2 + g_1" would pass for
+/// "x_1 + g_2"; the two scripts of a letter share one place, so each kind is
+/// read by itself. A full-size glyph is never a script's, nor a small one a
+/// letter only full size can set, or "x_1 = 21" would borrow its index's "1"
+/// for the "x = 12" on the line. A script's glyph stands lowered or raised as
+/// `tex` writes it, or "x_2^1" would pass for "x_1^2".
+fn in_order(in_tex: &[(char, Setting)], shown: Vec<&TextChar>) -> bool {
     let full = 0.85 * shown.iter().map(|ch| ch.size).fold(0., f32::max);
     let has = |script| in_tex.iter().any(|&(_, setting)| setting == script);
     // Where only one kind is written, none can pass for the other.
     let both = has(Setting::Sub) && has(Setting::Sup);
-    let glyphs = shown.clone();
+    // What a glyph is a script of, the nearest letter set larger, and how.
     let placed = |ch: &TextChar| {
         let away = |other: &&&TextChar| (ch.x0 - other.x1).abs() + (ch.base - other.base).abs();
-        // What it is a script of: the nearest letter set larger.
-        let of = glyphs
+        let of = *shown
             .iter()
             .filter(|other| {
                 0.85 * other.size > ch.size && (other.ch.is_alphanumeric() || other.ch.is_control())
             })
             .min_by(|a, b| away(a).total_cmp(&away(b)))?;
         let lowered = (ch.base - of.base) / of.size;
-        (lowered.abs() > 0.08).then_some(if lowered > 0. {
+        let script = if lowered > 0. {
             Setting::Sub
         } else {
             Setting::Sup
-        })
+        };
+        (lowered.abs() > 0.08).then_some((of, script))
     };
-    shown.sort_by(|a, b| a.base.total_cmp(&b.base));
-    shown.chunk_by(|a, b| b.base - a.base < 0.5).all(|line| {
-        let mut line = line.to_vec();
+    // The letter on the line that a glyph set after its own letter hangs
+    // from. A limit under an operator and a fraction's parts hang from none.
+    let beside = |ch: &TextChar| {
+        let (mut of, mut script) = placed(ch)?;
+        if ch.x0 <= (of.x0 + of.x1) / 2. {
+            return None;
+        }
+        while let Some((next, how)) = placed(of) {
+            (of, script) = (next, how);
+        }
+        Some((of.base, script))
+    };
+    let glyphs: Vec<_> = shown.iter().map(|&ch| (ch, beside(ch))).collect();
+    let in_turn = |mut line: Vec<&TextChar>| {
         line.sort_by(|a, b| a.x0.total_cmp(&b.x0));
         let mut rest = in_tex.iter();
         line.iter().all(|ch| {
             let small = ch.size <= full;
-            let stands = placed(ch);
+            let stands = placed(ch).map(|(_, script)| script);
             letters_of(std::iter::once(ch.ch)).all(|letter| {
                 rest.any(|&(written, setting)| {
                     written == letter
@@ -181,6 +194,27 @@ fn in_order(in_tex: &[(char, Setting)], mut shown: Vec<&TextChar>) -> bool {
                         }
                 })
             })
+        })
+    };
+    let mut apart: Vec<&TextChar> = glyphs
+        .iter()
+        .filter(|(_, hung)| hung.is_none())
+        .map(|&(ch, _)| ch)
+        .collect();
+    apart.sort_by(|a, b| a.base.total_cmp(&b.base));
+    apart.chunk_by(|a, b| b.base - a.base < 0.5).all(|line| {
+        [Setting::Sub, Setting::Sup].into_iter().all(|kind| {
+            let hung = glyphs.iter().filter(|(_, hung)| {
+                hung.is_some_and(|(base, script)| {
+                    script == kind && line.iter().any(|ch| (ch.base - base).abs() < 0.5)
+                })
+            });
+            in_turn(
+                line.iter()
+                    .copied()
+                    .chain(hung.map(|&(ch, _)| ch))
+                    .collect(),
+            )
         })
     })
 }
@@ -330,40 +364,15 @@ fn letters_of_tex(tex: &str) -> Vec<(char, Setting)> {
 }
 
 /// Whether `tex` is only a formula. It comes from a file nobody vouches for
-/// (a tagged PDF carries its own), and goes into the user's document: it may
-/// not define, read or write anything, nor break out of its dollars.
+/// (a tagged PDF carries its own) and goes into the user's document, so only
+/// commands known to set mathematics pass: `commands.txt` has those textglide
+/// writes and the ordinary ones an author adds, none of which defines, reads
+/// or writes anything. Nor may it break out of its dollars.
 pub(super) fn is_safe(tex: &str) -> bool {
-    const FORBIDDEN: &[&str] = &[
-        "catcode",
-        "closeout",
-        "csname",
-        "def",
-        "directlua",
-        "documentclass",
-        "edef",
-        "errmessage",
-        "expandafter",
-        "futurelet",
-        "gdef",
-        "immediate",
-        "include",
-        "input",
-        "let",
-        "loop",
-        "makeatletter",
-        "message",
-        "newcommand",
-        "newenvironment",
-        "openin",
-        "openout",
-        "providecommand",
-        "read",
-        "renewcommand",
-        "special",
-        "usepackage",
-        "verb",
-        "write",
-        "xdef",
+    const COMMANDS: &str = include_str!("commands.txt");
+    // The commands of one sign: spaces, row ends and escaped characters.
+    const SIGNS: &[&str] = &[
+        " ", "\n", "!", "#", "$", "%", "&", ",", ":", ";", "\\", "_", "{", "|", "}",
     ];
     const ENVIRONMENTS: &[&str] = &[
         "Bmatrix",
@@ -384,19 +393,22 @@ pub(super) fn is_safe(tex: &str) -> bool {
     if tex.trim().is_empty() || tex.contains("^^") || tex.contains("\n\n") {
         return false;
     }
-    let environments_known = tex
-        .split("\\begin{")
-        .skip(1)
-        .chain(tex.split("\\end{").skip(1))
-        .all(|after| {
-            let name = after.split('}').next().unwrap_or_default();
-            ENVIRONMENTS.contains(&name)
-        });
+    let named = |opening: &'static str| {
+        tex.split(opening)
+            .skip(1)
+            .map(|after| after.split('}').next().unwrap_or_default())
+    };
+    let environments: Vec<&str> = named("\\begin{").chain(named("\\end{")).collect();
     let mut depth = 0_i32;
+    let mut opened = 0;
     for token in tokens(tex) {
         match token {
-            Token::Command(name) if FORBIDDEN.contains(&name) => return false,
-            Token::Command("" | "[" | "]" | "(" | ")") => return false,
+            Token::Command(name) => {
+                if !SIGNS.contains(&name) && !COMMANDS.split_whitespace().any(|one| one == name) {
+                    return false;
+                }
+                opened += usize::from(matches!(name, "begin" | "end"));
+            }
             Token::Char('{') => depth += 1,
             Token::Char('}') => depth -= 1,
             Token::Char('$' | '%' | '#') => return false,
@@ -406,5 +418,8 @@ pub(super) fn is_safe(tex: &str) -> bool {
             return false;
         }
     }
-    depth == 0 && environments_known
+    // Each `\begin` and `\end` names its environment at once.
+    depth == 0
+        && opened == environments.len()
+        && environments.iter().all(|name| ENVIRONMENTS.contains(name))
 }

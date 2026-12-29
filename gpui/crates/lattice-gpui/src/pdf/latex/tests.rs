@@ -199,6 +199,20 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
     Arc::make_mut(&mut page).chars.extend(heading);
     let (written, _) = copied(&page, &found);
     assert!(written.contains("(2)"), "{what}: {written}");
+
+    // Nor a line across both columns that starts on the left one's margin.
+    let margin = page.chars.iter().map(|ch| ch.x0).fold(f32::MAX, f32::min);
+    let step = (end - margin) / 60.;
+    let caption = (0..60).map(|at| {
+        let mut ch = line.clone();
+        (ch.x0, ch.x1) = (margin + at as f32 * step, margin + (at + 1) as f32 * step);
+        (ch.y0, ch.y1, ch.base) = (72., 82., 80.);
+        ch.origin = (ch.x0, 80.);
+        ch
+    });
+    Arc::make_mut(&mut page).chars.extend(caption);
+    let (written, _) = copied(&page, &found);
+    assert!(written.contains("(2)"), "{what}: {written}");
 }
 
 // The ask: a copy loses no character. A math font without a Unicode map puts
@@ -464,6 +478,43 @@ fn a_scripts_digits_stand_for_no_digit_on_the_line() {
     assert!(same(r"\frac{a}{2} + x_{\mathrm{m}}", &line("+x", "a2m")));
 }
 
+// The ask: a digit stays with its letter. "x_1 + g_2" is not "x_2 + g_1",
+// whatever baselines the two indices stand on, nor is "x_1 + y" "x + y_1".
+#[test]
+fn a_script_stays_with_its_letter() {
+    let set = |(ch, x0, size, base): (char, f32, f32, f32)| TextChar {
+        ch,
+        x0,
+        x1: x0 + size / 2.,
+        y0: base - size,
+        y1: base,
+        size,
+        base,
+        origin: (x0, base),
+        generated: false,
+    };
+    let same = |tex: &str, chars: &[TextChar]| same_letters(tex, chars.iter());
+    let two = [
+        ('x', 0., 10., 100.),
+        ('1', 5., 7., 101.5),
+        ('+', 12., 10., 100.),
+        ('g', 20., 10., 100.),
+        ('2', 25., 7., 102.5),
+    ]
+    .map(set);
+    assert!(same("x_1 + g_2", &two));
+    assert!(!same("x_2 + g_1", &two));
+    let one = [
+        ('x', 0., 10., 100.),
+        ('1', 5., 7., 102.),
+        ('+', 12., 10., 100.),
+        ('y', 20., 10., 100.),
+    ]
+    .map(set);
+    assert!(same("x_1 + y", &one));
+    assert!(!same("x + y_1", &one));
+}
+
 // The ask: a paste adds backslashes to the text on the clipboard and nothing
 // else, whatever some other program wrote beside it.
 #[test]
@@ -495,10 +546,19 @@ fn latex_that_is_more_than_a_formula_is_not_safe() {
         r"a} b {c",
         r"\begin{filecontents}{a}x\end{filecontents}",
         "a\n\nb",
+        // Commands of no list, among them ones that only LaTeX packages know.
+        r"\jobname",
+        r"x + \href{http://a}{b}",
+        r"\ShellEscape{ls}",
+        r"\lstinputlisting{a}",
+        r"\begin {aligned} x \end {aligned}",
     ] {
         assert!(!is_safe(tex), "{tex}");
     }
     assert!(is_safe(
         r"\begin{aligned} \{x\} &= \left(\frac{1}{2}\right) \\ y &= \text{if} \end{aligned}"
+    ));
+    assert!(is_safe(
+        r"\mathbb{E}_{x \sim p}\,\bigl[\log \hat{q}(x)\bigr] \leq \sum_{i=1}^{n} \lVert v_i \rVert \; \forall i"
     ));
 }

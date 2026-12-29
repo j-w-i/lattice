@@ -225,7 +225,8 @@ impl Claim {
     /// formula: "(4)" set apart at the right of one of its lines, ending
     /// where the text of the formula's own column does: a line over or under
     /// it, as large as the number and starting on a margin other lines
-    /// share, which a heading or another display does not. Any other is
+    /// share, which a heading or another display does not, with the formula
+    /// centred between that margin and the number. Any other is
     /// another's, a list's label in the next column say, or cannot be told
     /// from one, and stays; so does a candidate with something between it
     /// and the formula or close behind it, or two that do not end flush.
@@ -263,6 +264,7 @@ impl Claim {
                 })
             })
         };
+        let centre = (left + right) / 2.;
         let flush = |last: &TextChar| {
             runs(1.).any(|line| {
                 let (head, end) = (line[0], line[line.len() - 1]);
@@ -272,6 +274,9 @@ impl Claim {
                     && (end.x1 - last.x1).abs() < 2.
                     && (head.size - last.size).abs() < 0.05 * last.size
                     && on_a_margin(head.base, head.x0)
+                    // LaTeX centres a numbered display in the column its
+                    // number ends; a line over two columns is wider.
+                    && (centre - (head.x0 + last.x1) / 2.).abs() < 0.8 * last.size
             })
         };
         // Words set close together are read as one.
