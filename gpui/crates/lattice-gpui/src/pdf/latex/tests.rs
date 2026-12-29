@@ -227,7 +227,7 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
 #[test]
 fn a_formula_that_begins_on_a_line_ends_code_is_copied() {
     let (mut page, mut found, what) = page_of("greek");
-    let (x, y, _) = found.formulas[0].glyphs[0];
+    let Glyph(x, y, _) = found.formulas[0].glyphs[0];
     let lead = page
         .chars
         .iter()
