@@ -277,6 +277,17 @@ fn stacked_parts(tex: &str) -> Vec<(String, String)> {
     parts
 }
 
+/// The glyphs of `line` that reach between `left` and `right`, as they stand.
+fn within<'a>(line: &[&'a TextChar], left: f32, right: f32) -> Vec<&'a TextChar> {
+    let mut part: Vec<&TextChar> = line
+        .iter()
+        .copied()
+        .filter(|ch| ch.x0 < right && ch.x1 > left)
+        .collect();
+    part.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    part
+}
+
 /// What stands over something else comes before it in `tex`, as a numerator
 /// before its denominator: each line by itself reads the same with the two
 /// swapped. A letter's two scripts stand in either order. What would be one
@@ -325,16 +336,7 @@ fn stacks_in_order(
                 close
             });
             spans.iter().all(|&(left, right, _)| {
-                let within = |line: &[&TextChar]| {
-                    let mut part: Vec<&TextChar> = line
-                        .iter()
-                        .copied()
-                        .filter(|ch| ch.x0 < right && ch.x1 > left)
-                        .collect();
-                    part.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-                    part
-                };
-                let (upper, lower) = (within(upper), within(lower));
+                let (upper, lower) = (within(upper, left, right), within(lower, left, right));
                 let read = |part: &[&TextChar]| {
                     letters_of(part.iter().map(|ch| ch.ch)).collect::<String>()
                 };
