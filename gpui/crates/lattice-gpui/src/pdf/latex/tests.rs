@@ -521,6 +521,44 @@ fn a_script_stays_with_its_letter() {
     assert!(!same("x + y_1", &one));
 }
 
+// The ask: nor do a fraction's parts change places, full size in a display or
+// small in a line.
+#[test]
+fn a_fraction_is_written_the_right_way_up() {
+    let set = |(ch, x0, size, base): (char, f32, f32, f32)| TextChar {
+        ch,
+        x0,
+        x1: x0 + size / 2.,
+        y0: base - size,
+        y1: base,
+        size,
+        base,
+        origin: (x0, base),
+        generated: false,
+    };
+    let same = |tex: &str, chars: &[TextChar]| same_letters(tex, chars.iter());
+    let display = [('1', 0., 10., 93.), ('2', 0., 10., 107.)].map(set);
+    assert!(same(r"\frac{1}{2}", &display));
+    assert!(!same(r"\frac{2}{1}", &display));
+    let inline = [
+        ('a', 0., 10., 100.),
+        ('1', 6., 7., 96.),
+        ('2', 6., 7., 103.5),
+    ]
+    .map(set);
+    assert!(same(r"a\frac{1}{2}", &inline));
+    assert!(!same(r"a\frac{2}{1}", &inline));
+    let long = [
+        ('1', 0., 10., 93.),
+        ('2', 5.5, 10., 93.),
+        ('2', 0., 10., 107.),
+        ('1', 5.5, 10., 107.),
+    ]
+    .map(set);
+    assert!(same(r"\frac{12}{21}", &long));
+    assert!(!same(r"\frac{21}{12}", &long));
+}
+
 // The ask: a paste adds backslashes to the text on the clipboard and nothing
 // else, whatever some other program wrote beside it.
 #[test]
@@ -558,6 +596,8 @@ fn latex_that_is_more_than_a_formula_is_not_safe() {
         r"\ShellEscape{ls}",
         r"\lstinputlisting{a}",
         r"\begin {aligned} x \end {aligned}",
+        r"\begin{aligned} x \end{matrix}",
+        r"\end{matrix} x \begin{matrix}",
     ] {
         assert!(!is_safe(tex), "{tex}");
     }

@@ -202,7 +202,7 @@ fn in_order(in_tex: &[(char, Setting)], shown: Vec<&TextChar>) -> bool {
         .map(|&(ch, _)| ch)
         .collect();
     apart.sort_by(|a, b| a.base.total_cmp(&b.base));
-    apart.chunk_by(|a, b| b.base - a.base < 0.5).all(|line| {
+    let lines = apart.chunk_by(|a, b| b.base - a.base < 0.5).all(|line| {
         [Setting::Sub, Setting::Sup].into_iter().all(|kind| {
             let hung = glyphs.iter().filter(|(_, hung)| {
                 hung.is_some_and(|(base, script)| {
@@ -215,6 +215,71 @@ fn in_order(in_tex: &[(char, Setting)], shown: Vec<&TextChar>) -> bool {
                     .chain(hung.map(|&(ch, _)| ch))
                     .collect(),
             )
+        })
+    });
+    lines && stacks_in_order(in_tex, &shown, |ch| both && ch.size <= full)
+}
+
+/// What stands over something else comes before it in `tex`, as a numerator
+/// before its denominator: each line by itself reads the same with the two
+/// swapped. A letter's two scripts stand in either order.
+fn stacks_in_order(
+    in_tex: &[(char, Setting)],
+    shown: &[&TextChar],
+    script: impl Fn(&TextChar) -> bool,
+) -> bool {
+    let mut shown = shown.to_vec();
+    shown.sort_by(|a, b| a.base.total_cmp(&b.base));
+    let lines: Vec<&[&TextChar]> = shown.chunk_by(|a, b| b.base - a.base < 0.5).collect();
+    lines.iter().enumerate().all(|(at, upper)| {
+        lines[at + 1..].iter().all(|lower| {
+            // Where a glyph of one stands right over a glyph of the other,
+            // with none between them.
+            let mut spans: Vec<(f32, f32, f32)> = Vec::new();
+            for over in upper.iter() {
+                for under in lower.iter() {
+                    let (left, right) = (over.x0.max(under.x0), over.x1.min(under.x1));
+                    let width = (over.x1 - over.x0).min(under.x1 - under.x0);
+                    let size = over.size.min(under.size);
+                    if right - left > 0.5 * width
+                        && under.base - over.base > 0.8 * size
+                        && !shown.iter().any(|ch| {
+                            ch.base > over.base + 0.5
+                                && ch.base < under.base - 0.5
+                                && ch.x0 < right
+                                && ch.x1 > left
+                        })
+                    {
+                        spans.push((over.x0.min(under.x0), over.x1.max(under.x1), size));
+                    }
+                }
+            }
+            // Glyphs set close together are one part, so that "12" over "21"
+            // is read as "1221".
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            spans.dedup_by(|next, last| {
+                let close = next.0 - last.1 < 0.6 * last.2;
+                if close {
+                    last.1 = last.1.max(next.1);
+                }
+                close
+            });
+            spans.iter().all(|&(left, right, _)| {
+                let within = |line: &[&TextChar]| {
+                    let mut part: Vec<&TextChar> = line
+                        .iter()
+                        .copied()
+                        .filter(|ch| ch.x0 < right && ch.x1 > left)
+                        .collect();
+                    part.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                    part
+                };
+                let part = [within(upper), within(lower)].concat();
+                let mut rest = in_tex.iter();
+                part.iter().all(|ch| script(ch))
+                    || letters_of(part.iter().map(|ch| ch.ch))
+                        .all(|letter| rest.any(|&(written, _)| written == letter))
+            })
         })
     })
 }
@@ -393,12 +458,21 @@ pub(super) fn is_safe(tex: &str) -> bool {
     if tex.trim().is_empty() || tex.contains("^^") || tex.contains("\n\n") {
         return false;
     }
-    let named = |opening: &'static str| {
-        tex.split(opening)
-            .skip(1)
-            .map(|after| after.split('}').next().unwrap_or_default())
-    };
-    let environments: Vec<&str> = named("\\begin{").chain(named("\\end{")).collect();
+    // The environments, each closed by its own name, the last one first.
+    let mut open = Vec::new();
+    let (mut named, mut paired) = (0, true);
+    for after in tex.split('\\').skip(1) {
+        let name = |rest: &str| rest.split('}').next().unwrap_or_default().to_string();
+        if let Some(rest) = after.strip_prefix("begin{") {
+            open.push(name(rest));
+            paired &= ENVIRONMENTS.contains(&name(rest).as_str());
+        } else if let Some(rest) = after.strip_prefix("end{") {
+            paired &= open.pop() == Some(name(rest));
+        } else {
+            continue;
+        }
+        named += 1;
+    }
     let mut depth = 0_i32;
     let mut opened = 0;
     for token in tokens(tex) {
@@ -419,7 +493,5 @@ pub(super) fn is_safe(tex: &str) -> bool {
         }
     }
     // Each `\begin` and `\end` names its environment at once.
-    depth == 0
-        && opened == environments.len()
-        && environments.iter().all(|name| ENVIRONMENTS.contains(name))
+    depth == 0 && opened == named && paired && open.is_empty()
 }
