@@ -183,16 +183,22 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
     assert!(written.contains("(2)"), "{what}: {written}");
 
     // Nor does a heading over both columns that ends where the label does
-    // make it the formula's.
+    // make it the formula's, even one centred on the formula.
     let end = page
         .chars
         .iter()
         .filter(|ch| ch.base == line.base && ch.ch == ')');
     let end = end.map(|ch| ch.x1).fold(f32::MIN, f32::max);
-    let heading = (0..37).rev().map(|back| {
+    let own = |name| {
+        let mut row = page.chars.iter().filter(|ch| ch.base == line.base);
+        row.find(|ch| ch.ch == name).unwrap()
+    };
+    let head = own('a').x0 + own('c').x1 - end;
+    let step = (end - head) / 37.;
+    let heading = (0..37).map(|at| {
         let mut ch = line.clone();
-        (ch.x1, ch.base) = (end - back as f32 * 5., 100.);
-        (ch.x0, ch.y0, ch.y1) = (ch.x1 - 5., 92., 102.);
+        (ch.x0, ch.x1) = (head + at as f32 * step, head + (at + 1) as f32 * step);
+        (ch.y0, ch.y1, ch.base) = (92., 102., 100.);
         ch.origin = (ch.x0, 100.);
         ch
     });
