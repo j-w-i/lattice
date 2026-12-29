@@ -117,6 +117,11 @@ fn command_letters(name: &str) -> &str {
 /// and `tex` must have one for each.
 pub(super) fn same_letters<'a>(tex: &str, shown: impl Iterator<Item = &'a TextChar>) -> bool {
     let shown: Vec<&TextChar> = shown.collect();
+    // The checks below compare glyphs with each other, on the copy's own
+    // time and past the helper's deadline; no formula of a page is this long.
+    if shown.len() > 512 || tex.len() > 8192 {
+        return false;
+    }
     let in_tex = letters_of_tex(tex);
     let mut written: BTreeMap<char, usize> = BTreeMap::new();
     for &(letter, _) in &in_tex {
@@ -132,7 +137,7 @@ pub(super) fn same_letters<'a>(tex: &str, shown: impl Iterator<Item = &'a TextCh
     let unreadable = shown.iter().filter(|ch| ch.ch.is_control()).count();
     written.keys().all(|letter| !letter.is_ascii())
         && written.values().sum::<usize>() == unreadable
-        && in_order(&in_tex, shown)
+        && in_order(&in_tex, &stacked_parts(tex), shown)
 }
 
 /// TeX writes a line from left to right, so what stands on one baseline
@@ -143,7 +148,11 @@ pub(super) fn same_letters<'a>(tex: &str, shown: impl Iterator<Item = &'a TextCh
 /// letter only full size can set, or "x_1 = 21" would borrow its index's "1"
 /// for the "x = 12" on the line. A script's glyph stands lowered or raised as
 /// `tex` writes it, or "x_2^1" would pass for "x_1^2".
-fn in_order(in_tex: &[(char, Setting)], shown: Vec<&TextChar>) -> bool {
+fn in_order(
+    in_tex: &[(char, Setting)],
+    stacked: &[(String, String)],
+    shown: Vec<&TextChar>,
+) -> bool {
     let full = 0.85 * shown.iter().map(|ch| ch.size).fold(0., f32::max);
     let has = |script| in_tex.iter().any(|&(_, setting)| setting == script);
     // Where only one kind is written, none can pass for the other.
@@ -217,14 +226,64 @@ fn in_order(in_tex: &[(char, Setting)], shown: Vec<&TextChar>) -> bool {
             )
         })
     });
-    lines && stacks_in_order(in_tex, &shown, |ch| both && ch.size <= full)
+    lines && stacks_in_order(in_tex, stacked, &shown, |ch| both && ch.size <= full)
+}
+
+/// Whether `part`'s letters come in `whole` in that order.
+fn follows(part: &str, mut whole: impl Iterator<Item = char>) -> bool {
+    part.chars()
+        .all(|letter| whole.any(|other| other == letter))
+}
+
+/// What `tex` sets one over the other, the letters of each part.
+fn stacked_parts(tex: &str) -> Vec<(String, String)> {
+    let tokens: Vec<Token> = tokens(tex).collect();
+    let mut parts = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        if let Token::Command(
+            "frac" | "dfrac" | "tfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" | "overset"
+            | "stackrel",
+        ) = token
+        {
+            let mut rest = tokens[at + 1..].iter();
+            let mut argument = || {
+                let mut source = String::new();
+                let mut depth = 0_i32;
+                for token in rest.by_ref() {
+                    match token {
+                        Token::Command(name) => {
+                            source.push('\\');
+                            source.push_str(name);
+                        }
+                        Token::Char(ch) => {
+                            depth += i32::from(*ch == '{') - i32::from(*ch == '}');
+                            source.push(*ch);
+                        }
+                    }
+                    if depth <= 0 && !source.trim().is_empty() {
+                        break;
+                    }
+                }
+                letters_of_tex(&source)
+                    .into_iter()
+                    .map(|(letter, _)| letter)
+                    .collect::<String>()
+            };
+            let over = argument();
+            parts.push((over, argument()));
+        }
+    }
+    parts
 }
 
 /// What stands over something else comes before it in `tex`, as a numerator
 /// before its denominator: each line by itself reads the same with the two
-/// swapped. A letter's two scripts stand in either order.
+/// swapped. A letter's two scripts stand in either order. What would be one
+/// of `stacked`'s pairs the other way up is taken for that, whatever else in
+/// the formula has its letters.
 fn stacks_in_order(
     in_tex: &[(char, Setting)],
+    stacked: &[(String, String)],
     shown: &[&TextChar],
     script: impl Fn(&TextChar) -> bool,
 ) -> bool {
@@ -274,11 +333,21 @@ fn stacks_in_order(
                     part.sort_by(|a, b| a.x0.total_cmp(&b.x0));
                     part
                 };
-                let part = [within(upper), within(lower)].concat();
-                let mut rest = in_tex.iter();
-                part.iter().all(|ch| script(ch))
-                    || letters_of(part.iter().map(|ch| ch.ch))
-                        .all(|letter| rest.any(|&(written, _)| written == letter))
+                let (upper, lower) = (within(upper), within(lower));
+                let read = |part: &[&TextChar]| {
+                    letters_of(part.iter().map(|ch| ch.ch)).collect::<String>()
+                };
+                let (top, bottom) = (read(&upper), read(&lower));
+                let swapped = top != bottom
+                    && !top.is_empty()
+                    && !bottom.is_empty()
+                    && stacked.iter().any(|(over, under)| {
+                        follows(&top, under.chars()) && follows(&bottom, over.chars())
+                    });
+                let part = [upper, lower].concat();
+                !swapped
+                    && (part.iter().all(|ch| script(ch))
+                        || follows(&(top + &bottom), in_tex.iter().map(|&(letter, _)| letter)))
             })
         })
     })

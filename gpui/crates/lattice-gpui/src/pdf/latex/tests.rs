@@ -557,6 +557,24 @@ fn a_fraction_is_written_the_right_way_up() {
     .map(set);
     assert!(same(r"\frac{12}{21}", &long));
     assert!(!same(r"\frac{21}{12}", &long));
+    // Nor by way of a "1" that stands after the fraction.
+    let followed = [
+        ('2', 0., 10., 93.),
+        ('1', 0., 10., 107.),
+        ('+', 8., 10., 100.),
+        ('1', 16., 10., 100.),
+    ]
+    .map(set);
+    assert!(same(r"\frac{2}{1} + 1", &followed));
+    assert!(!same(r"\frac{1}{2} + 1", &followed));
+    // One too long to check is left as it is.
+    let line = |count: usize| {
+        (0..count)
+            .map(|at| set(('x', at as f32 * 6., 10., 100.)))
+            .collect::<Vec<_>>()
+    };
+    assert!(same(&"x".repeat(512), &line(512)));
+    assert!(!same(&"x".repeat(513), &line(513)));
 }
 
 // The ask: a paste adds backslashes to the text on the clipboard and nothing
