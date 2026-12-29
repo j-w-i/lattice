@@ -45,7 +45,8 @@ impl EditorPanel {
         // it was written with.
         item.entries().iter().find_map(|entry| match entry {
             gpui::ClipboardEntry::String(string) => {
-                Some(string.metadata_json::<crate::pdf::PdfCopy>()?.pdf_escaped)
+                let copy = string.metadata_json::<crate::pdf::PdfCopy>()?;
+                crate::pdf::escaped(string.text(), &copy.pdf_escapes)
             }
             _ => None,
         })

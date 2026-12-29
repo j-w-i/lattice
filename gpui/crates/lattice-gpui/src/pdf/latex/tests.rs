@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use super::super::copied::escaped;
 use super::super::copy_text::copy_text;
 use super::super::text::{PageText, TextChar};
 use super::*;
@@ -32,10 +33,13 @@ struct Excerpt {
     paper: String,
     chars: Vec<Row>,
     formula: Formula,
+    /// The formulas after the first, where the excerpt has more.
+    #[serde(default)]
+    more: Vec<Formula>,
 }
 
-/// What the whole excerpt `name` copies as, and how it was taken.
-fn excerpt(name: &str) -> (String, Replacements, String) {
+/// The excerpt `name`: its page, what was found on it, and what it is.
+fn page_of(name: &str) -> (Arc<PageText>, PageFormulas, String) {
     let excerpts: Vec<Excerpt> = serde_json::from_str(include_str!("pages.json")).unwrap();
     let excerpt = excerpts.into_iter().find(|one| one.name == name).unwrap();
     let chars = excerpt
@@ -55,24 +59,39 @@ fn excerpt(name: &str) -> (String, Replacements, String) {
             },
         )
         .collect();
+    let what = excerpt.paper + ": " + &excerpt.formula.tex;
     let page = PageText {
         chars,
         links: Vec::new(),
     };
     let found = PageFormulas {
-        formulas: vec![excerpt.formula],
+        formulas: std::iter::once(excerpt.formula)
+            .chain(excerpt.more)
+            .collect(),
         unsure: Vec::new(),
     };
+    (Arc::new(page), found, what)
+}
+
+/// What the whole excerpt `name` copies as, and how it was taken.
+fn excerpt(name: &str) -> (String, Replacements, String) {
+    let (page, found, what) = page_of(name);
     let taken = replacements(&page, &(0..page.chars.len()), &found);
-    (
-        taken.written(0, &page.chars),
-        taken,
-        excerpt.paper + ": " + &found.formulas[0].tex,
-    )
+    (taken.written(0, &page.chars), taken, what)
+}
+
+/// What ⌘C writes for the whole of `page`.
+fn copied(page: &Arc<PageText>, found: &PageFormulas) -> (String, Replacements) {
+    let range = 0..page.chars.len();
+    let taken = replacements(page, &range, found);
+    let text = copy_text(&[(page.clone(), range.clone())], &[page.clone()], &[taken]).text;
+    (text, replacements(page, &range, found))
 }
 
 // The ask: where textglide is known to read a page wrongly, the page's own
-// characters are copied. Each of these was read off arXiv papers.
+// characters are copied. Each of these was read off arXiv papers. An eighth,
+// a blackboard E written as a bold one, is not held: PDFium reads both faces
+// as "E", so nothing here tells them apart.
 #[test]
 fn the_known_misreadings_keep_the_pages_characters() {
     let written: Vec<String> = [
@@ -92,11 +111,83 @@ fn the_known_misreadings_keep_the_pages_characters() {
         "delimiters",
     ]
     .into_iter()
-    .map(excerpt)
-    .filter(|(_, taken, _)| (taken.count, taken.missed.len()) != (0, 1))
+    .map(page_of)
+    .filter(|(page, found, _)| {
+        let range = 0..page.chars.len();
+        let taken = replacements(page, &range, found);
+        let own: String = page.chars.iter().map(|ch| ch.ch).collect();
+        (taken.count, taken.missed.len()) != (0, 1) || taken.written(0, &page.chars) != own
+    })
     .map(|(_, _, what)| what)
     .collect();
     assert!(written.is_empty(), "{written:#?}");
+}
+
+// The ask: only a formula selected and read whole is replaced, one that a
+// line break cut too.
+#[test]
+fn a_formula_cut_by_a_line_break_is_written_only_whole() {
+    let (page, found, what) = page_of("broken");
+    let (written, taken) = copied(&page, &found);
+    assert!(
+        written.contains(r"$t \sim \mathcal{U}[0, 1]$"),
+        "{what}: {written}"
+    );
+    assert_eq!((taken.count, taken.missed.len()), (1, 0), "{what}");
+    for broken in 0..2 {
+        let mut found = found.clone();
+        found.formulas[broken].tex.push('9');
+        let taken = replacements(&page, &(0..page.chars.len()), &found);
+        assert_eq!(
+            (taken.count, taken.missed.len()),
+            (0, 1),
+            "{what}: {broken}"
+        );
+    }
+    // Where the first half ends.
+    let cut = (0..page.chars.len())
+        .find(|&at| page.chars[at].base > page.chars[0].base + 5.)
+        .unwrap();
+    for range in [0..cut, cut..page.chars.len()] {
+        let taken = replacements(&page, &range, &found);
+        assert_eq!(taken.count, 0, "{what}: {range:?}");
+    }
+}
+
+// The ask: a display formula is written without its number, and only its own:
+// a list's label in the next column, or another equation's number, stays.
+#[test]
+fn a_number_in_the_next_column_stays_in_the_copy() {
+    let (page, found, what) = page_of("columns");
+    let (written, taken) = copied(&page, &found);
+    assert!(written.contains("$$a + b = c$$"), "{what}: {written}");
+    assert!(written.contains("$$u + v = w$$"), "{what}: {written}");
+    assert!(
+        written.contains("(2) The second item."),
+        "{what}: {written}"
+    );
+    assert!(written.contains("(7)"), "{what}: {written}");
+    assert_eq!(taken.missed.len(), 0, "{what}");
+}
+
+// The ask: a copy loses no character. A math font without a Unicode map puts
+// a letter on its slot's code, and γ's is a line end's: the "greek" excerpt
+// with its ε, read as code 15, made the γ of code 13.
+#[test]
+fn a_formula_that_begins_on_a_line_ends_code_is_copied() {
+    let (mut page, mut found, what) = page_of("greek");
+    let lead = page
+        .chars
+        .iter()
+        .position(|ch| ch.ch == '\u{f}' && !ch.generated)
+        .expect("the excerpt's ε");
+    Arc::make_mut(&mut page).chars[lead].ch = '\r';
+    found.formulas[0].tex = found.formulas[0].tex.replace("epsilon", "gamma");
+    let (written, _) = copied(&page, &found);
+    assert!(
+        written.contains(r"$\boldsymbol{\gamma} \sim \mathcal{N}(\mathbf{0}, \mathbf{I})$"),
+        "{what}: {written:?}"
+    );
 }
 
 // The ask: an older paper's math fonts give PDFium control codes for Greek
@@ -138,19 +229,10 @@ fn a_page_copies_with_its_formulas_as_latex() {
         )
     };
     assert_eq!(copied.text, expected("%", "&", "_", "#"));
-    assert_eq!(copied.escaped, expected("\\%", "\\&", "\\_", "\\#"));
-}
-
-/// A seeded generator, so that a failing case comes again.
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, end: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % end as u64) as usize
-    }
+    assert_eq!(
+        escaped(&copied.text, &copied.escapes),
+        Some(expected("\\%", "\\&", "\\_", "\\#"))
+    );
 }
 
 /// The characters each formula's glyphs are drawn from.
@@ -174,15 +256,23 @@ fn glyph_characters(page: &PageText, found: &PageFormulas) -> Vec<Vec<usize>> {
         .collect()
 }
 
-const CASES: usize = 4000;
+/// The fixture's formulas as a copy writes them.
+const WRITTEN: [&str; 5] = [
+    r"$\beta_t = \frac{1}{2}$",
+    r"$\alpha_t = 1 - \beta_t$",
+    "$x_t$",
+    r"$$q(x_t\; \mid\, x_0) = \mathcal{N}(x_t; \sqrt{\bar{\alpha}_t}\, x_0, (1 - \bar{\alpha}_t)I),$$",
+    r"$t \in \{1, \dots, T\}$",
+];
 
-// The asks, over any selection of a page: a formula is written as LaTeX when,
-// and only when, all of it is selected (its number may be left out), and every
-// character that is no written formula's is copied as it stands.
+// The asks, over every selection of a page: a formula is written as LaTeX
+// when, and only when, all of it is selected (its number may be left out), and
+// every character that is no written formula's is copied as it stands.
 #[test]
 fn a_selection_takes_only_the_formulas_it_holds_whole() {
     let (page, found) = fixture();
     let own = glyph_characters(&page, &found);
+    assert_eq!(own.len(), WRITTEN.len());
     assert!(own.iter().all(|chars| !chars.is_empty()));
     // The display's number, which textglide does not list.
     let number = (0..page.chars.len() - 2)
@@ -192,36 +282,26 @@ fn a_selection_takes_only_the_formulas_it_holds_whole() {
                 .eq("(1)".chars())
         })
         .unwrap();
-    let display = found.formulas.iter().position(|one| one.display).unwrap();
-    let mut random = Random(0x1a77_1ce0);
+    let display = 3;
     let length = page.chars.len();
-    for case in 0..CASES {
-        // Half the ends fall at or beside a formula's, where the rule turns.
-        let mut end = || match random.below(2) {
-            0 => random.below(length + 1),
-            _ => {
-                let chars = &own[random.below(own.len())];
-                let edge = [chars[0], chars[chars.len() - 1] + 1][random.below(2)];
-                (edge + random.below(3)).saturating_sub(1).min(length)
-            }
-        };
-        let (a, b) = (end(), end());
-        let range = a.min(b)..a.max(b);
+    for range in (0..=length).flat_map(|from| (from..=length).map(move |to| from..to)) {
         let taken = replacements(&page, &range, &found);
         let whole: Vec<usize> = (0..own.len())
             .filter(|&at| own[at].iter().all(|index| range.contains(index)))
             .collect();
-        assert_eq!(taken.count, whole.len(), "case {case}: {range:?}");
+        assert_eq!(taken.count, whole.len(), "{range:?}");
 
         let written = taken.written(range.start, &page.chars[range.clone()]);
         let mut rest = written.as_str();
         let mut kept = String::new();
         for &at in &whole {
-            let (tex, _) = without_tag(&found.formulas[at].tex);
-            let marked = marked(&tex, found.formulas[at].display);
+            let marked = match WRITTEN[at].strip_prefix("$$") {
+                Some(tex) => marked(tex.strip_suffix("$$").unwrap(), true),
+                None => marked(WRITTEN[at].trim_matches('$'), false),
+            };
             let (before, after) = rest
                 .split_once(&marked)
-                .unwrap_or_else(|| panic!("case {case}: {range:?} lacks {tex}"));
+                .unwrap_or_else(|| panic!("{range:?} lacks {}", WRITTEN[at]));
             kept.push_str(before);
             rest = after;
         }
@@ -234,7 +314,7 @@ fn a_selection_takes_only_the_formulas_it_holds_whole() {
             .collect();
         // The blanks inside a formula leave with it.
         let visible = |text: &str| text.split_whitespace().collect::<String>();
-        assert_eq!(visible(&kept), visible(&prose), "case {case}: {range:?}");
+        assert_eq!(visible(&kept), visible(&prose), "{range:?}");
     }
 }
 
@@ -244,12 +324,9 @@ fn a_selection_takes_only_the_formulas_it_holds_whole() {
 fn latex_whose_letters_are_not_the_pages_is_not_written() {
     let (page, found) = fixture();
     let all = 0..page.chars.len();
-    let mut random = Random(0x0d15_ea5e);
-    for case in 0..CASES {
-        let mut found = found.clone();
-        let formulas = found.formulas.len();
-        let formula = &mut found.formulas[random.below(formulas)];
-        let (tex, _) = without_tag(&formula.tex);
+    let formulas = found.formulas.len();
+    for at in 0..formulas {
+        let (tex, _) = without_tag(&found.formulas[at].tex);
         // Letters and digits that stand for themselves, not a command's name.
         let mut command = false;
         let places: Vec<usize> = tex
@@ -260,28 +337,64 @@ fn latex_whose_letters_are_not_the_pages_is_not_written() {
             })
             .map(|(at, _)| at)
             .collect();
-        let place = places[random.below(places.len())];
-        let old = tex.as_bytes()[place] as char;
-        let new = ['k', 'z', '7', '9']
-            .into_iter()
-            .filter(|&ch| ch != old)
-            .nth(random.below(3))
-            .unwrap();
-        let mut changed = tex.clone();
-        match random.below(3) {
-            0 => changed.replace_range(place..place + 1, &new.to_string()),
-            1 => changed.insert(place, new),
-            _ => {
-                changed.remove(place);
+        for place in places {
+            let old = &tex[place..=place];
+            let changed = ["k", "z", "7", "9"]
+                .into_iter()
+                .filter(|&new| new != old)
+                .flat_map(|new| {
+                    let mut replaced = tex.clone();
+                    replaced.replace_range(place..=place, new);
+                    let mut added = tex.clone();
+                    added.insert_str(place, new);
+                    [replaced, added]
+                })
+                .chain([format!("{}{}", &tex[..place], &tex[place + 1..])]);
+            for changed in changed {
+                let mut found = found.clone();
+                found.formulas[at].tex = changed.clone();
+                let taken = replacements(&page, &all, &found);
+                assert_eq!(
+                    (taken.count, taken.missed.len()),
+                    (formulas - 1, 1),
+                    "{changed}"
+                );
             }
         }
-        formula.tex = changed.clone();
-        let taken = replacements(&page, &all, &found);
-        assert_eq!(
-            (taken.count, taken.missed.len()),
-            (formulas - 1, 1),
-            "case {case}: {changed}"
-        );
+    }
+}
+
+// The ask: nor are they in another order, "21" for "12".
+#[test]
+fn latex_with_the_pages_letters_in_another_order_is_not_written() {
+    for (name, tex) in [
+        ("composed", r"i \ne j"),
+        (
+            "greek",
+            r"\boldsymbol{\epsilon} \sim \mathcal{N}(\mathbf{I}, \mathbf{0})",
+        ),
+    ] {
+        let (page, mut found, what) = page_of(name);
+        found.formulas[0].tex = tex.into();
+        let taken = replacements(&page, &(0..page.chars.len()), &found);
+        assert_eq!((taken.count, taken.missed.len()), (0, 1), "{what}: {tex}");
+    }
+}
+
+// The ask: a paste adds backslashes to the text on the clipboard and nothing
+// else, whatever some other program wrote beside it.
+#[test]
+fn a_paste_only_escapes_the_text_on_the_clipboard() {
+    assert_eq!(escaped("a%b_", &[1, 3]), Some(r"a\%b\_".into()));
+    for (text, escapes) in [
+        ("abc", vec![1]),
+        ("a%b", vec![3]),
+        ("a%b", vec![9]),
+        ("a%b_", vec![3, 1]),
+        ("a%", vec![1, 1]),
+        ("é%", vec![1]),
+    ] {
+        assert_eq!(escaped(text, &escapes), None, "{text} {escapes:?}");
     }
 }
 

@@ -37,6 +37,8 @@ use lattice_ui::components::{ToastLevel, ToastProgress};
 
 mod stack;
 
+/// Where the stack draws over its window: above the dialogs.
+pub const TOAST_PRIORITY: usize = 50;
 const ERROR_TIMEOUT: Duration = Duration::from_secs(9);
 const TIMEOUT: Duration = Duration::from_secs(6);
 /// The shortest clock a notice may ask for (`Math.max(1_000, timeoutMs)`).
@@ -96,6 +98,9 @@ pub struct Notice {
     /// Run when the writer (or the clock) takes it down, not when an action
     /// answers it or its owner retracts it (`onDismiss`).
     on_dismiss: Option<Dismissed>,
+    /// Run when the card goes, however it goes: what stands elsewhere with
+    /// it goes too.
+    on_leave: Option<Dismissed>,
 }
 
 impl Notice {
@@ -111,6 +116,7 @@ impl Notice {
             progress: None,
             copy: None,
             on_dismiss: None,
+            on_leave: None,
         }
     }
 
@@ -171,6 +177,13 @@ impl Notice {
 
     pub fn on_dismiss(mut self, on_dismiss: impl Fn(&mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(on_dismiss));
+        self
+    }
+
+    /// Run when the card leaves the screen or another notice takes it over,
+    /// whoever ended it.
+    pub fn on_leave(mut self, on_leave: impl Fn(&mut App) + 'static) -> Self {
+        self.on_leave = Some(Rc::new(on_leave));
         self
     }
 
@@ -314,6 +327,12 @@ pub fn install(cx: &mut App) -> Entity<NoticeStack> {
     cx.set_global(NoticeCenter(stack.clone()));
     stack::bind_keys(&stack, cx);
     stack
+}
+
+/// The stack, for another window than the shell's to draw.
+pub fn stack(cx: &App) -> Option<Entity<NoticeStack>> {
+    cx.try_global::<NoticeCenter>()
+        .map(|center| center.0.clone())
 }
 
 pub fn show(notice: Notice, cx: &mut App) {
@@ -504,7 +523,9 @@ impl NoticeStack {
             shown.clock = notice
                 .clock()
                 .map(|budget| Clock::new(budget, !holding, now));
-            shown.notice = notice;
+            if let Some(on_leave) = std::mem::replace(&mut shown.notice, notice).on_leave {
+                cx.defer(move |cx| on_leave(cx));
+            }
         } else {
             let id = self.next_id;
             self.next_id += 1;
@@ -546,6 +567,9 @@ impl NoticeStack {
             && let Some(on_dismiss) = shown.notice.on_dismiss.clone()
         {
             cx.defer(move |cx| on_dismiss(cx));
+        }
+        if let Some(on_leave) = shown.notice.on_leave.clone() {
+            cx.defer(move |cx| on_leave(cx));
         }
         self.leaving.push(stack::Leaving::new(
             shown,

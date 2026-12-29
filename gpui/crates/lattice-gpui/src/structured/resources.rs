@@ -30,7 +30,7 @@ fn exe_dir() -> Option<PathBuf> {
 
 /// The checkout's `gpui/` folder, when the binary runs from
 /// `gpui/target/<profile>/`.
-fn checkout_gpui() -> Option<PathBuf> {
+pub fn checkout_gpui() -> Option<PathBuf> {
     let dir = exe_dir()?;
     let gpui = dir.parent()?.parent()?;
     gpui.join("Cargo.toml")

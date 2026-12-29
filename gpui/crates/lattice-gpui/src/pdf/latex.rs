@@ -6,6 +6,7 @@
 //! anything does not add up, the page's characters stand.
 
 mod helper;
+mod tex;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -13,12 +14,12 @@ use std::{
 };
 
 use serde::Deserialize;
-use unicode_normalization::UnicodeNormalization as _;
 
-pub(super) use helper::{Document, Reading, recognize};
+pub(super) use helper::{Document, PAGE_TIMEOUT, Reading, recognize};
 
-use super::copy_text::marked;
+use super::copied::marked;
 use super::text::{PageText, TextChar};
+use tex::{Token, is_safe, same_letters, tokens, without_tag};
 
 /// A glyph as textglide reports it: where it is drawn from, and whether it
 /// is a math font's sign, which PDFium may read as a letter.
@@ -62,6 +63,11 @@ pub(super) struct Replacements {
 }
 
 impl Replacements {
+    /// Whether the character at `index` is one a formula's LaTeX stands for.
+    pub fn takes(&self, index: usize) -> bool {
+        self.at.contains_key(&index) || self.drop.contains(&index)
+    }
+
     /// `chars`, which start at `from` on the page, as the copy takes them.
     pub fn written(&self, from: usize, chars: &[TextChar]) -> String {
         let mut out = String::new();
@@ -132,6 +138,7 @@ const ACCENTS: &[char] = &[
 ];
 
 /// A formula's characters on the page.
+#[derive(Default)]
 struct Claim {
     /// Ascending, each with whether it is a sign.
     chars: BTreeMap<usize, bool>,
@@ -214,31 +221,49 @@ impl Claim {
         })
     }
 
-    /// The equation numbers beside a display formula that textglide did not
-    /// take for part of it: "(4)" set apart at the right of one of its lines.
+    /// The equation numbers textglide did not take for part of a display
+    /// formula: "(4)" set apart at the right of one of its lines. A number
+    /// is another's, a list's label in the next column say, when something
+    /// stands between it and the formula or follows close behind it, or
+    /// when two candidates do not end flush with each other.
     fn numbers_beside(&self, page: &PageText, claimed: &HashSet<usize>) -> HashSet<usize> {
         let held = || self.chars.keys().map(|&index| &page.chars[index]);
         let right = held().map(|ch| ch.x1).fold(f32::MIN, f32::max);
         let top = held().map(|ch| ch.base).fold(f32::MAX, f32::min);
         let bottom = held().map(|ch| ch.base).fold(f32::MIN, f32::max);
-        let mut beside: Vec<(usize, &TextChar)> = page
-            .chars
-            .iter()
-            .enumerate()
+        let shown = || page.chars.iter().enumerate().filter(|(_, ch)| !blank(ch));
+        let mut beside: Vec<(usize, &TextChar)> = shown()
             .filter(|&(index, ch)| {
-                !blank(ch)
-                    && !claimed.contains(&index)
+                !claimed.contains(&index)
                     && ch.x0 > right
-                    && ch.base > top - ch.size
-                    && ch.base < bottom + ch.size
+                    && ch.base > top - 0.5 * ch.size
+                    && ch.base < bottom + 0.5 * ch.size
             })
             .collect();
         beside.sort_by(|(_, a), (_, b)| a.base.total_cmp(&b.base).then(a.x0.total_cmp(&b.x0)));
-        // Words set close together are read as one, so that a "(2)" in the
-        // next column's prose is not taken.
-        beside
+        // Words set close together are read as one.
+        let numbers: Vec<_> = beside
             .chunk_by(|(_, a), (_, b)| (b.base - a.base).abs() < 0.5 && b.x0 - a.x1 < a.size)
             .filter(|word| is_equation_number(word.iter().map(|(_, ch)| ch.ch)))
+            .filter(|word| {
+                let (first, last) = (word[0].1, word[word.len() - 1].1);
+                !shown().any(|(index, ch)| {
+                    let level = (ch.base - first.base).abs() < 0.5;
+                    let between = ch.x0 >= right && ch.x1 <= first.x0 + 0.1;
+                    let behind = ch.x0 >= last.x1 - 0.1 && ch.x0 - last.x1 < last.size;
+                    level && (between || behind) && !word.iter().any(|&(own, _)| own == index)
+                })
+            })
+            .collect();
+        let edge = |word: &&[(usize, &TextChar)]| word[word.len() - 1].1.x1;
+        if numbers
+            .iter()
+            .any(|word| (edge(word) - edge(&numbers[0])).abs() > 1.)
+        {
+            return HashSet::new();
+        }
+        numbers
+            .iter()
             .flat_map(|word| word.iter().map(|&(index, _)| index))
             .collect()
     }
@@ -268,9 +293,6 @@ struct Sound {
     tex: String,
     claim: Claim,
     number: HashSet<usize>,
-    display: bool,
-    opens: bool,
-    continues: bool,
 }
 
 /// `claim`'s characters as `formula` writes them, or `None` where the two do
@@ -282,18 +304,18 @@ fn checked(
     claimed: &HashSet<usize>,
 ) -> Result<Sound, Claim> {
     let (tex, tag) = without_tag(&formula.tex);
-    let mut number = tag.map(|tag| claim.number(page, &tag)).unwrap_or_default();
-    let beside = if formula.display {
+    let beside = if formula.display && tag.is_none() {
         claim.numbers_beside(page, claimed)
     } else {
         HashSet::new()
     };
+    let mut number = tag.map(|tag| claim.number(page, &tag)).unwrap_or_default();
     number.extend(&beside);
     let shown = claim
         .chars
         .iter()
         .filter(|&(index, &sign)| !sign && !number.contains(index))
-        .map(|(&index, _)| page.chars[index].ch);
+        .map(|(&index, _)| &page.chars[index]);
     let sound = claim.lost_letters == 0
         && claim.lost * 10 <= claim.glyphs
         && claim.whole(page, &beside)
@@ -304,14 +326,7 @@ fn checked(
         claim.chars.retain(|index, _| !number.contains(index));
         return Err(claim);
     }
-    Ok(Sound {
-        tex,
-        claim,
-        number,
-        display: formula.display,
-        opens: formula.opens,
-        continues: formula.continues,
-    })
+    Ok(Sound { tex, claim, number })
 }
 
 /// The ways textglide is known to read what is no formula, or another one,
@@ -427,31 +442,108 @@ fn columns(chars: &[(usize, &TextChar)]) -> bool {
     })
 }
 
-/// Makes one formula of the two halves a line break made of it.
-fn join(formulas: &mut Vec<Sound>, page: &PageText) {
-    let mut at = 1;
-    while at < formulas.len() {
-        let (a, b) = (&formulas[at - 1], &formulas[at]);
-        let broken = !a.display && !b.display && (a.opens || b.continues) && {
-            let (Some(first), Some(second)) = (a.claim.span(), b.claim.span()) else {
-                unreachable!("a sound formula holds characters");
-            };
-            let apart =
-                first.end <= second.start && page.chars[first.end..second.start].iter().all(blank);
-            let (last, next) = (&page.chars[first.end - 1], &page.chars[second.start]);
-            apart && next.base > last.base + 0.5 * last.size
-        };
-        if !broken {
-            at += 1;
-            continue;
+/// One formula textglide found on a line, written or not.
+struct Piece {
+    read: Result<Sound, Claim>,
+    display: bool,
+    opens: bool,
+    continues: bool,
+}
+
+impl Piece {
+    fn claim(&self) -> &Claim {
+        match &self.read {
+            Ok(sound) => &sound.claim,
+            Err(claim) => claim,
         }
-        let b = formulas.remove(at);
-        let a = &mut formulas[at - 1];
-        a.tex = format!("{} {}", a.tex, b.tex);
-        a.claim.chars.extend(b.claim.chars);
-        a.number.extend(b.number);
-        a.opens = b.opens;
     }
+
+    /// Whether `next` is the rest of this formula, which a line break cut.
+    fn goes_on(&self, next: &Self, page: &PageText) -> bool {
+        if self.display || next.display || !(self.opens || next.continues) {
+            return false;
+        }
+        let (Some(first), Some(second)) = (self.claim().span(), next.claim().span()) else {
+            unreachable!("a piece holds characters");
+        };
+        let apart =
+            first.end <= second.start && page.chars[first.end..second.start].iter().all(blank);
+        apart && {
+            let (last, next) = (&page.chars[first.end - 1], &page.chars[second.start]);
+            next.base > last.base + 0.5 * last.size
+        }
+    }
+
+    /// The two halves as one formula, written only if both could be.
+    fn join(&mut self, next: Self) {
+        self.opens = next.opens;
+        let held = std::mem::replace(&mut self.read, Err(Claim::default()));
+        self.read = match (held, next.read) {
+            (Ok(mut a), Ok(b)) => {
+                a.tex = format!("{} {}", a.tex, b.tex);
+                a.claim.chars.extend(b.claim.chars);
+                a.number.extend(b.number);
+                Ok(a)
+            }
+            (a, b) => {
+                let claim = |read: Result<Sound, Claim>| match read {
+                    Ok(sound) => sound.claim,
+                    Err(claim) => claim,
+                };
+                let mut joined = claim(a);
+                joined.chars.extend(claim(b).chars);
+                Err(joined)
+            }
+        };
+    }
+}
+
+/// Puts the pieces in the page's order and makes one of each formula a line
+/// break cut, before any is judged by what is selected.
+fn joined(mut pieces: Vec<Piece>, page: &PageText) -> Vec<Piece> {
+    pieces.sort_by_key(|piece| piece.claim().chars.keys().next().copied());
+    let mut out: Vec<Piece> = Vec::new();
+    for piece in pieces {
+        match out.last_mut() {
+            Some(held) if held.goes_on(&piece, page) => held.join(piece),
+            _ => out.push(piece),
+        }
+    }
+    out
+}
+
+/// The ink's box of a claim's characters.
+fn bounds(claim: &Claim, page: &PageText) -> (f32, f32, f32, f32) {
+    claim.chars.keys().map(|&index| &page.chars[index]).fold(
+        (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+        |(x0, y0, x1, y1), ch| (x0.min(ch.x0), y0.min(ch.y0), x1.max(ch.x1), y1.max(ch.y1)),
+    )
+}
+
+/// Makes one of the pieces left unread that stand inside one another, as a
+/// sum's index does inside the sum.
+fn nested(mut claims: Vec<Claim>, page: &PageText) -> Vec<Claim> {
+    let holds = |outer: &Claim, inner: &Claim| {
+        let (x0, y0, x1, y1) = bounds(outer, page);
+        let (a, b, c, d) = bounds(inner, page);
+        let (x, y) = ((a + c) / 2., (b + d) / 2.);
+        x >= x0 && x <= x1 && y >= y0 && y <= y1
+    };
+    let mut at = 0;
+    while at < claims.len() {
+        let inside =
+            (0..claims.len()).find(|&outer| outer != at && holds(&claims[outer], &claims[at]));
+        match inside {
+            Some(outer) => {
+                let inner = claims.remove(at);
+                let outer = outer - usize::from(outer > at);
+                claims[outer].chars.extend(inner.chars);
+                at = 0;
+            }
+            None => at += 1,
+        }
+    }
+    claims
 }
 
 /// What a copy of `range` on a page writes, by the formulas found on it.
@@ -462,33 +554,47 @@ pub(super) fn replacements(
 ) -> Replacements {
     let origins = Origins::of(page);
     let mut taken = HashSet::new();
-    let mut sound = Vec::new();
-    let mut unsound = Vec::new();
     // All are claimed before any is judged: what stands beside one may be
     // another formula's.
     let mut claims = Vec::new();
     for formula in &found.formulas {
         let mut claim = Claim::of(&formula.glyphs, &origins, &mut taken);
         claim.absorb(page, &mut taken);
-        if claim.chars.is_empty() {
-            continue;
+        if !claim.chars.is_empty() {
+            claims.push((formula, claim));
         }
-        claims.push((formula, claim));
     }
-    for (formula, claim) in claims {
-        match checked(formula, claim, page, &taken) {
-            Ok(formula) => sound.push(formula),
+    let unsure: Vec<Claim> = found
+        .unsure
+        .iter()
+        .map(|unsure| Claim::of(&unsure.glyphs, &origins, &mut taken))
+        .filter(|claim| !claim.chars.is_empty())
+        .collect();
+    let mut pieces: Vec<Piece> = claims
+        .into_iter()
+        .map(|(formula, claim)| Piece {
+            read: checked(formula, claim, page, &taken),
+            display: formula.display,
+            opens: formula.opens,
+            continues: formula.continues,
+        })
+        .collect();
+    pieces.extend(unsure.into_iter().map(|claim| Piece {
+        read: Err(claim),
+        display: false,
+        opens: false,
+        continues: false,
+    }));
+    let mut sound = Vec::new();
+    let mut unsound = Vec::new();
+    for piece in joined(pieces, page) {
+        let display = piece.display;
+        match piece.read {
+            Ok(formula) => sound.push((formula, display)),
             Err(claim) => unsound.push(claim),
         }
     }
-    unsound.extend(
-        found
-            .unsure
-            .iter()
-            .map(|unsure| Claim::of(&unsure.glyphs, &origins, &mut taken))
-            .filter(|claim| !claim.chars.is_empty()),
-    );
-    join(&mut sound, page);
+    let unsound = nested(unsound, page);
 
     // Only a formula selected whole is replaced; its number may be left out.
     let whole = |claim: &Claim, number: &HashSet<usize>| {
@@ -498,14 +604,7 @@ pub(super) fn replacements(
             .all(|index| range.contains(index) || number.contains(index))
     };
     let mut out = Replacements::default();
-    for Sound {
-        tex,
-        claim,
-        number,
-        display,
-        ..
-    } in sound
-    {
+    for (Sound { tex, claim, number }, display) in sound {
         if !whole(&claim, &number) {
             continue;
         }
@@ -556,263 +655,6 @@ fn is_equation_number(word: impl Iterator<Item = char>) -> bool {
         && label
             .split('.')
             .all(|part| (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// `tex` without its equation number, and the number: `\tag` is an error in
-/// `$$ … $$`.
-fn without_tag(tex: &str) -> (String, Option<String>) {
-    let Some(start) = tex.find("\\tag") else {
-        return (tex.to_string(), None);
-    };
-    let rest = &tex[start + 4..];
-    let rest = rest.strip_prefix('*').unwrap_or(rest);
-    let Some(inner) = rest.strip_prefix('{') else {
-        return (tex.to_string(), None);
-    };
-    let mut depth = 1;
-    let end = inner.char_indices().find(|&(_, ch)| {
-        depth += match ch {
-            '{' => 1,
-            '}' => -1,
-            _ => 0,
-        };
-        depth == 0
-    });
-    let Some((end, _)) = end else {
-        return (tex.to_string(), None);
-    };
-    let without = format!("{}{}", &tex[..start], &inner[end + 1..]);
-    (without.trim().to_string(), Some(inner[..end].to_string()))
-}
-
-/// One piece of TeX.
-enum Token<'a> {
-    Command(&'a str),
-    Char(char),
-}
-
-fn tokens(tex: &str) -> impl Iterator<Item = Token<'_>> {
-    let mut rest = tex;
-    std::iter::from_fn(move || {
-        let mut chars = rest.chars();
-        let ch = chars.next()?;
-        if ch != '\\' {
-            rest = chars.as_str();
-            return Some(Token::Char(ch));
-        }
-        let after = chars.as_str();
-        let mut end = after
-            .find(|ch: char| !ch.is_ascii_alphabetic())
-            .unwrap_or(after.len());
-        // A command of one sign, as `\{` or `\\`.
-        if end == 0 {
-            end = after.chars().next().map_or(0, char::len_utf8);
-        }
-        rest = &after[end..];
-        Some(Token::Command(&after[..end]))
-    })
-}
-
-/// The letters a command puts on the page.
-fn command_letters(name: &str) -> &str {
-    match name {
-        "arccos" | "arcsin" | "arctan" | "arg" | "cos" | "cosh" | "cot" | "coth" | "csc"
-        | "deg" | "det" | "dim" | "exp" | "gcd" | "hom" | "inf" | "ker" | "lg" | "lim"
-        | "liminf" | "limsup" | "ln" | "log" | "max" | "min" | "Pr" | "sec" | "sin" | "sinh"
-        | "sup" | "tan" | "tanh" => name,
-        "bmod" | "pmod" | "mod" => "mod",
-        "alpha" => "α",
-        "beta" => "β",
-        "gamma" => "γ",
-        "delta" => "δ",
-        "epsilon" | "varepsilon" => "ε",
-        "zeta" => "ζ",
-        "eta" => "η",
-        "theta" | "vartheta" => "θ",
-        "iota" => "ι",
-        "kappa" | "varkappa" => "κ",
-        "lambda" => "λ",
-        "mu" => "μ",
-        "nu" => "ν",
-        "xi" => "ξ",
-        "pi" | "varpi" => "π",
-        "rho" | "varrho" => "ρ",
-        "sigma" => "σ",
-        "varsigma" => "ς",
-        "tau" => "τ",
-        "upsilon" => "υ",
-        "phi" | "varphi" => "φ",
-        "chi" => "χ",
-        "psi" => "ψ",
-        "omega" => "ω",
-        "Gamma" => "Γ",
-        "Delta" => "Δ",
-        "Theta" => "Θ",
-        "Lambda" => "Λ",
-        "Xi" => "Ξ",
-        "Pi" => "Π",
-        "Sigma" => "Σ",
-        "Upsilon" => "Υ",
-        "Phi" => "Φ",
-        "Psi" => "Ψ",
-        "Omega" => "Ω",
-        "ell" => "l",
-        "Re" => "R",
-        "Im" => "I",
-        _ => "",
-    }
-}
-
-/// Whether `tex` puts on the page the letters and digits `shown` has. A
-/// letter PDFium can only read as a control code is one of TeX's Greek ones
-/// (`cmmi` without a Unicode map), and `tex` must have one for each.
-fn same_letters(tex: &str, shown: impl Iterator<Item = char> + Clone) -> bool {
-    let mut written = letters_of_tex(tex);
-    let unreadable = shown.clone().filter(|ch| ch.is_control()).count();
-    for (letter, count) in letters_of(shown) {
-        match written.get_mut(&letter) {
-            Some(left) if *left >= count => *left -= count,
-            _ => return false,
-        }
-    }
-    written.retain(|_, left| *left > 0);
-    written.keys().all(|letter| !letter.is_ascii()) && written.values().sum::<usize>() == unreadable
-}
-
-/// The Latin and Greek letters and the digits among `chars`, however each
-/// is drawn, with how often each comes.
-fn letters_of(chars: impl Iterator<Item = char>) -> BTreeMap<char, usize> {
-    let mut letters = BTreeMap::new();
-    for ch in chars.flat_map(|ch| std::iter::once(ch).nfkd()) {
-        let ch = match ch {
-            'ϵ' => 'ε',
-            'ϕ' => 'φ',
-            'ϑ' => 'θ',
-            'ϰ' => 'κ',
-            'ϖ' => 'π',
-            'ϱ' => 'ρ',
-            '∆' => 'Δ',
-            ch => ch,
-        };
-        if ch.is_ascii_alphanumeric() || (('\u{391}'..='\u{3c9}').contains(&ch)) {
-            *letters.entry(ch).or_insert(0) += 1;
-        }
-    }
-    letters
-}
-
-fn letters_of_tex(tex: &str) -> BTreeMap<char, usize> {
-    let mut shown = String::new();
-    let mut tokens = tokens(tex).peekable();
-    while let Some(token) = tokens.next() {
-        match token {
-            Token::Char(ch) => shown.push(ch),
-            // An environment's name, and the columns of an array, are not
-            // on the page.
-            Token::Command(name @ ("begin" | "end")) => {
-                let mut environment = String::new();
-                for token in tokens.by_ref() {
-                    match token {
-                        Token::Char('{') => {}
-                        Token::Char('}') | Token::Command(_) => break,
-                        Token::Char(ch) => environment.push(ch),
-                    }
-                }
-                if name == "begin"
-                    && matches!(environment.as_str(), "array" | "alignedat")
-                    && matches!(tokens.peek(), Some(Token::Char('{')))
-                {
-                    for token in tokens.by_ref() {
-                        if matches!(token, Token::Char('}')) {
-                            break;
-                        }
-                    }
-                }
-            }
-            Token::Command(name) => shown.push_str(command_letters(name)),
-        }
-    }
-    letters_of(shown.chars())
-}
-
-/// Whether `tex` is only a formula. It comes from a file nobody vouches for
-/// (a tagged PDF carries its own), and goes into the user's document: it may
-/// not define, read or write anything, nor break out of its dollars.
-fn is_safe(tex: &str) -> bool {
-    const FORBIDDEN: &[&str] = &[
-        "catcode",
-        "closeout",
-        "csname",
-        "def",
-        "directlua",
-        "documentclass",
-        "edef",
-        "errmessage",
-        "expandafter",
-        "futurelet",
-        "gdef",
-        "immediate",
-        "include",
-        "input",
-        "let",
-        "loop",
-        "makeatletter",
-        "message",
-        "newcommand",
-        "newenvironment",
-        "openin",
-        "openout",
-        "providecommand",
-        "read",
-        "renewcommand",
-        "special",
-        "usepackage",
-        "verb",
-        "write",
-        "xdef",
-    ];
-    const ENVIRONMENTS: &[&str] = &[
-        "Bmatrix",
-        "Vmatrix",
-        "aligned",
-        "alignedat",
-        "array",
-        "bmatrix",
-        "cases",
-        "gathered",
-        "matrix",
-        "pmatrix",
-        "smallmatrix",
-        "split",
-        "substack",
-        "vmatrix",
-    ];
-    if tex.trim().is_empty() || tex.contains("^^") || tex.contains("\n\n") {
-        return false;
-    }
-    let environments_known = tex
-        .split("\\begin{")
-        .skip(1)
-        .chain(tex.split("\\end{").skip(1))
-        .all(|after| {
-            let name = after.split('}').next().unwrap_or_default();
-            ENVIRONMENTS.contains(&name)
-        });
-    let mut depth = 0_i32;
-    for token in tokens(tex) {
-        match token {
-            Token::Command(name) if FORBIDDEN.contains(&name) => return false,
-            Token::Command("" | "[" | "]" | "(" | ")") => return false,
-            Token::Char('{') => depth += 1,
-            Token::Char('}') => depth -= 1,
-            Token::Char('$' | '%' | '#') => return false,
-            _ => {}
-        }
-        if depth < 0 {
-            return false;
-        }
-    }
-    depth == 0 && environments_known
 }
 
 #[cfg(test)]

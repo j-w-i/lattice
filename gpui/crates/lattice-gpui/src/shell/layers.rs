@@ -18,7 +18,7 @@ use super::Shell;
 /// as the Tauri app stacks them.
 pub(crate) const FLOATING_PRIORITY: usize = 5;
 pub(super) const OVERLAY_PRIORITY: usize = 10;
-pub(super) const TOAST_PRIORITY: usize = 50;
+pub(super) use crate::notices::TOAST_PRIORITY;
 
 impl Shell {
     /// Whether any of the window's dialogs is up: the overlays

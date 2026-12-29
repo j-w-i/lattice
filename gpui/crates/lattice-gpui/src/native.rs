@@ -23,7 +23,9 @@ pub use input_source::{
     use_ascii_keyboard,
 };
 mod pasteboard;
-pub use pasteboard::{clipboard_html, release_private_pasteboard, use_private_pasteboard};
+pub use pasteboard::{
+    clipboard_change_count, clipboard_html, release_private_pasteboard, use_private_pasteboard,
+};
 mod front;
 pub use front::{
     app_is_active, bring_to_front, deactivate_app, front_window_number, order_behind, order_front,

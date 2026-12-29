@@ -11,13 +11,9 @@ use std::{collections::HashMap, ops::Range, sync::Arc, sync::LazyLock};
 
 use fancy_regex::Regex;
 
+use super::copied::{Copied, DISPLAY, INLINE};
 use super::latex::Replacements;
 use super::text::{PageText, TextChar};
-
-/// Around an inline formula and around a display one while the paragraphs
-/// are put together: Unicode noncharacters, which no page's text means.
-const INLINE: char = '\u{fdd1}';
-const DISPLAY: char = '\u{fdd0}';
 
 /// Characters of one visual line.
 struct Row {
@@ -37,7 +33,10 @@ impl Row {
     fn of(page: usize, chars: &[TextChar], out: String) -> Option<Self> {
         let glyphs: Vec<&TextChar> = chars
             .iter()
-            .filter(|ch| ch.x1 > ch.x0 && ch.y1 > ch.y0 && !ch.ch.is_whitespace())
+            .filter(|ch| {
+                let glyph = !ch.ch.is_whitespace() || (ch.ch.is_control() && !ch.generated);
+                ch.x1 > ch.x0 && ch.y1 > ch.y0 && glyph
+            })
             .collect();
         let size = median(glyphs.iter().map(|ch| ch.size))?;
         // TeX sets its big operators and radicals hanging from their
@@ -83,10 +82,16 @@ fn rows(page: usize, text: &PageText, range: Range<usize>, formulas: &Replacemen
         if line.is_empty() {
             continue;
         }
+        // A math font without a Unicode map puts a letter on the code of a
+        // line end; where a formula takes it, it ends no row.
+        let ends = line
+            .clone()
+            .filter(|&at| matches!(text.chars[at].ch, '\r' | '\n') && !formulas.takes(at));
         let mut at = line.start;
-        for chars in text.chars[line].split(|ch| matches!(ch.ch, '\r' | '\n')) {
+        for end in ends.chain([line.end]) {
+            let chars = &text.chars[at..end];
             let out = formulas.written(at, chars);
-            at += chars.len() + 1;
+            at = end + 1;
             match Row::of(page, chars, out.clone()) {
                 Some(row) => rows.push(row),
                 // Spaces alone belong to the row before.
@@ -349,44 +354,6 @@ pub fn copy_text(
         .collect::<Vec<_>>()
         .join("\n\n");
     Copied::of(&paragraphs)
-}
-
-/// A copy's two readings.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Copied {
-    pub text: String,
-    /// The same with what LaTeX would take for its own in the prose escaped,
-    /// for pasting into a `.tex` file.
-    pub escaped: String,
-}
-
-impl Copied {
-    fn of(marked: &str) -> Self {
-        let mut copied = Self::default();
-        let (mut inline, mut display) = (false, false);
-        for ch in marked.chars() {
-            match ch {
-                INLINE => inline = !inline,
-                DISPLAY => display = !display,
-                _ => {
-                    copied.text.push(ch);
-                    if !inline && !display && matches!(ch, '%' | '&' | '#' | '_') {
-                        copied.escaped.push('\\');
-                    }
-                    copied.escaped.push(ch);
-                }
-            }
-        }
-        copied
-    }
-}
-
-/// A formula as it goes into the marked paragraphs.
-pub(super) fn marked(tex: &str, display: bool) -> String {
-    match display {
-        true => format!("{DISPLAY}$${tex}$${DISPLAY}"),
-        false => format!("{INLINE}${tex}${INLINE}"),
-    }
 }
 
 /// The rows as one line; `None` for no rows.

@@ -2,7 +2,11 @@
 //! as a selection ends, so that a copy has them; a copy that comes first
 //! puts the text on the clipboard at once and the LaTeX when it is known.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use futures::{FutureExt as _, future::join_all};
 use lattice_ui::components::ToastLevel;
@@ -11,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use super::pointer::SelectedParts;
 use super::*;
 use crate::notices::{self, Notice, NoticeAction};
-use crate::pdf::copy_text::Copied;
-use crate::pdf::latex::{self, PageFormulas, Reading, Replacements};
+use crate::pdf::copied::Copied;
+use crate::pdf::latex::{self, PAGE_TIMEOUT, PageFormulas, Reading, Replacements};
 
 gpui::actions!(
     lattice_pdf,
@@ -25,17 +29,57 @@ gpui::actions!(
 
 /// Pages of one selection whose formulas are looked for.
 const MOST_PAGES: usize = 30;
-/// How long a copy waits to trade its text for LaTeX.
-const WAIT: Duration = Duration::from_secs(3);
 /// Long enough to read the count and press the button.
 const NOTICE_FOR: Duration = Duration::from_secs(8);
 const NOTICE: &str = "pdf-copy-latex";
+
+/// How many copies of a PDF's text were asked for, in any view: only the
+/// last may still write.
+static COPIES: AtomicU64 = AtomicU64::new(0);
 
 /// What the clipboard carries beside a copy from a PDF, for a paste into
 /// LaTeX source (`editor_panel.rs`).
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct PdfCopy {
-    pub pdf_escaped: String,
+    /// Where in the copied text a paste into LaTeX puts a backslash.
+    pub pdf_escapes: Vec<usize>,
+}
+
+/// One request to copy, and the clipboard as it left it.
+struct Request {
+    number: u64,
+    change: Option<i64>,
+    held: Option<ClipboardItem>,
+}
+
+impl Request {
+    fn new(cx: &App) -> Self {
+        Self {
+            number: COPIES.fetch_add(1, Ordering::Relaxed) + 1,
+            change: crate::native::clipboard_change_count(),
+            held: cx.read_from_clipboard(),
+        }
+    }
+
+    /// Writes `copied`, unless a later copy was asked for or something else,
+    /// the same words even, has reached the clipboard since.
+    fn write(&mut self, copied: &Copied, cx: &mut App) -> bool {
+        if COPIES.load(Ordering::Relaxed) != self.number
+            || crate::native::clipboard_change_count() != self.change
+            || cx.read_from_clipboard() != self.held
+        {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
+            copied.text.clone(),
+            PdfCopy {
+                pdf_escapes: copied.escapes.clone(),
+            },
+        ));
+        self.change = crate::native::clipboard_change_count();
+        self.held = cx.read_from_clipboard();
+        true
+    }
 }
 
 /// The formulas of the document shown.
@@ -43,11 +87,16 @@ pub(crate) struct PdfCopy {
 pub(super) struct Formulas {
     document: Option<Arc<latex::Document>>,
     pages: HashMap<usize, Reading>,
-    /// How many copies were asked for: a later one ends an earlier's wait.
-    copies: u64,
-    /// The unrecognized formulas of the last copy while its notice shows, by
-    /// page, with the document they are of.
-    missed: Option<(Arc<latex::Document>, Vec<(usize, [f32; 4])>)>,
+    /// The unrecognized formulas of a copy while its notice shows.
+    missed: Option<Missed>,
+}
+
+struct Missed {
+    /// The request whose notice these belong to.
+    number: u64,
+    document: Arc<latex::Document>,
+    /// By page.
+    boxes: Vec<(usize, [f32; 4])>,
 }
 
 impl PdfView {
@@ -72,7 +121,12 @@ impl PdfView {
             self.formulas.pages.clear();
         }
         let ((from, _), (to, _)) = selection.ordered();
-        (from..(to + 1).min(from + MOST_PAGES))
+        let pages = from..(to + 1).min(from + MOST_PAGES);
+        // Readings still queued for pages no longer selected are not wanted.
+        self.formulas.pages.retain(|page, reading| {
+            pages.contains(page) || reading.clone().now_or_never().is_some()
+        });
+        pages
             .map(|page| {
                 // One that failed, a slow page on a busy machine say, is
                 // tried again.
@@ -106,51 +160,52 @@ impl PdfView {
         } else {
             self.recognize_selection()
         };
-        self.formulas.copies += 1;
-        let asked = self.formulas.copies;
+        let mut request = Request::new(cx);
+        // The notice and its dashed lines are an earlier copy's.
+        notices::dismiss(NOTICE, cx);
         let shown = self.latex_document();
         cx.spawn(async move |this, cx| {
             let (parts, document) = (Arc::new(parts.await), Arc::new(document.await));
-            let ready: Vec<_> = readings
-                .iter()
-                .map(|(page, reading)| (*page, reading.clone().now_or_never().flatten()))
-                .collect();
-            let waiting = readings
-                .iter()
-                .any(|(_, reading)| reading.clone().now_or_never().is_none());
+            let found = || -> Vec<_> {
+                readings
+                    .iter()
+                    .map(|(page, reading)| (*page, reading.clone().now_or_never()))
+                    .collect()
+            };
+            let ready = found();
+            let pending = ready.iter().filter(|(_, found)| found.is_none()).count();
             let executor = cx.background_executor().clone();
-            let compose = |found: Vec<(usize, Option<Arc<PageFormulas>>)>| {
+            let compose = |found: Vec<(usize, Option<Option<Arc<PageFormulas>>>)>| {
                 let (parts, document) = (parts.clone(), document.clone());
+                let found: Vec<_> = found
+                    .into_iter()
+                    .map(|(page, found)| (page, found.flatten()))
+                    .collect();
                 executor.spawn(async move { compose(&parts, &document, &found) })
             };
-            let first = compose(if waiting { Vec::new() } else { ready }).await;
-            let current = |this: &gpui::WeakEntity<PdfView>, cx: &mut gpui::AsyncApp| {
-                this.read_with(cx, |this, _| this.formulas.copies == asked)
-                    .unwrap_or(false)
-            };
-            if first.copied.text.is_empty() || !current(&this, cx) {
+            let first = compose(if pending > 0 { Vec::new() } else { ready }).await;
+            if first.copied.text.is_empty() || !cx.update(|cx| request.write(&first.copied, cx)) {
                 return;
             }
-            cx.update(|cx| write(&first.copied, cx));
-            let last = if waiting {
+            let last = if pending > 0 {
+                // A page takes a second at most, its turn in the queue
+                // included; one that is later keeps its characters.
                 let all = join_all(readings.iter().map(|(_, reading)| reading.clone()));
-                let timer = cx.background_executor().timer(WAIT);
+                let timer = cx
+                    .background_executor()
+                    .timer(PAGE_TIMEOUT * u32::try_from(pending).unwrap_or(u32::MAX));
                 futures::future::select(all, timer).await;
-                let found = readings
-                    .iter()
-                    .map(|(page, reading)| (*page, reading.clone().now_or_never().flatten()))
-                    .collect();
+                let found = found();
+                this.update(cx, |this, _| {
+                    for (page, _) in found.iter().filter(|(_, found)| found.is_none()) {
+                        this.formulas.pages.remove(page);
+                    }
+                })
+                .ok();
                 let last = compose(found).await;
-                // The user has copied something else since.
-                let untouched = cx.update(|cx| {
-                    cx.read_from_clipboard()
-                        .and_then(|item| item.text())
-                        .is_some_and(|text| text == first.copied.text)
-                });
-                if !untouched || !current(&this, cx) {
+                if !cx.update(|cx| request.write(&last.copied, cx)) {
                     return;
                 }
-                cx.update(|cx| write(&last.copied, cx));
                 last
             } else {
                 first
@@ -159,10 +214,16 @@ impl PdfView {
                 return;
             }
             this.update(cx, |this, cx| {
-                let missed = shown.map(|shown| (shown, last.missed.clone()));
-                this.formulas.missed = missed.filter(|(_, boxes)| !boxes.is_empty());
+                this.formulas.missed =
+                    shown
+                        .filter(|_| !last.missed.is_empty())
+                        .map(|document| Missed {
+                            number: request.number,
+                            document,
+                            boxes: last.missed,
+                        });
                 cx.notify();
-                this.say_copied(&parts, last.formulas, last.missed_count, cx);
+                this.say_copied(&parts, request.number, last.formulas, last.missed_count, cx);
             })
             .ok();
         })
@@ -172,15 +233,13 @@ impl PdfView {
     fn say_copied(
         &mut self,
         parts: &Arc<SelectedParts>,
+        number: u64,
         formulas: usize,
         missed: usize,
         cx: &mut Context<Self>,
     ) {
         let title = match (formulas, missed) {
-            (0, 0) => {
-                notices::dismiss(NOTICE, cx);
-                return;
-            }
+            (0, 0) => return,
             (_, 0) => t!("Copied. Formulas as LaTeX: {0}", formulas),
             (0, _) => t!("Copied as text. Formulas not recognized: {0}", missed),
             _ => t!(
@@ -194,28 +253,25 @@ impl PdfView {
             .source(t!("Clipboard"))
             .key(NOTICE)
             .timeout(NOTICE_FOR)
-            .on_dismiss({
+            .on_leave({
                 let view = view.clone();
                 move |cx| {
-                    view.update(cx, |this, cx| this.clear_missed(cx)).ok();
+                    view.update(cx, |this, cx| this.clear_missed(number, cx))
+                        .ok();
                 }
             });
         if formulas > 0 {
             let parts = parts.clone();
             let document = self.word_pages_task(cx).shared();
             notice = notice.action(NoticeAction::new(t!("Copy text only"), move |_, cx| {
-                view.update(cx, |this, cx| {
-                    this.formulas.copies += 1;
-                    this.clear_missed(cx);
-                })
-                .ok();
+                let mut request = Request::new(cx);
                 let (parts, document) = (parts.clone(), document.clone());
                 cx.spawn(async move |cx| {
                     let document = document.await;
                     let plain = cx
                         .background_spawn(async move { compose(&parts, &document, &[]) })
                         .await;
-                    cx.update(|cx| write(&plain.copied, cx));
+                    cx.update(|cx| request.write(&plain.copied, cx));
                 })
                 .detach();
             }));
@@ -223,8 +279,13 @@ impl PdfView {
         notices::show(notice, cx);
     }
 
-    fn clear_missed(&mut self, cx: &mut Context<Self>) {
-        if self.formulas.missed.take().is_some() {
+    fn clear_missed(&mut self, number: u64, cx: &mut Context<Self>) {
+        if self
+            .formulas
+            .missed
+            .take_if(|missed| missed.number == number)
+            .is_some()
+        {
             cx.notify();
         }
     }
@@ -232,7 +293,9 @@ impl PdfView {
     /// The boxes of page `ix`'s unrecognized formulas, in points.
     pub(in crate::pdf) fn missed_formulas(&self, ix: usize) -> Vec<[f32; 4]> {
         match &self.formulas.missed {
-            Some((document, boxes)) if self.latex_document().as_ref() == Some(document) => boxes
+            Some(Missed {
+                document, boxes, ..
+            }) if self.latex_document().as_ref() == Some(document) => boxes
                 .iter()
                 .filter(|(page, _)| *page == ix)
                 .map(|&(_, rect)| rect)
@@ -286,13 +349,4 @@ fn compose(
         missed_count: replacements.iter().map(|found| found.missed.len()).sum(),
         missed,
     }
-}
-
-fn write(copied: &Copied, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
-        copied.text.clone(),
-        PdfCopy {
-            pdf_escaped: copied.escaped.clone(),
-        },
-    ));
 }

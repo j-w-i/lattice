@@ -409,6 +409,11 @@ pub fn deactivate_app() {}
 /// The Windows runner has the machine, and its clipboard, to itself.
 pub fn release_private_pasteboard() {}
 
+/// No count of clipboard writes is read here; its content stands in.
+pub fn clipboard_change_count() -> Option<i64> {
+    None
+}
+
 /// GPUI reads no HTML from the clipboard here, so an editable figure pastes as its text.
 pub fn clipboard_html() -> Option<String> {
     None

@@ -23,7 +23,7 @@ use super::PageFormulas;
 
 /// What one page may take, and what handing a document over may, which
 /// includes starting the process.
-const PAGE_TIMEOUT: Duration = Duration::from_secs(1);
+pub const PAGE_TIMEOUT: Duration = Duration::from_secs(1);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// The process leaves after 90 s without a request (`helper.mjs`), so one
 /// that has idled near that long is replaced before it is asked anything.
@@ -90,8 +90,8 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// The app's own Node; a checkout without the bundled runtime takes the
-    /// developer's.
+    /// The app's own Node; only a checkout without the bundled runtime takes
+    /// the developer's, so that a packaged app hands a PDF to nothing else.
     fn find() -> Option<Self> {
         let bundled = crate::structured::resources::agent_bundle()
             .join("synara-runtime/bin")
@@ -99,6 +99,7 @@ impl Launch {
         let node = if bundled.is_file() {
             bundled
         } else {
+            crate::structured::resources::checkout_gpui()?;
             crate::plugins::development_node()?.0
         };
         let script = crate::structured::resources::islands_dir()?.join("pdf-latex/helper.mjs");

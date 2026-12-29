@@ -11,7 +11,8 @@ import { createSession } from "./session.mjs";
 /** How long it waits for the next request before it frees its memory by leaving. */
 const IDLE_MS = 90_000;
 
-// Node's permission model does not cover the network, so take away what could reach it.
+// Node's permission model does not cover the network. Taking away the global network APIs
+// narrows what a hostile PDF could reach; it is no ban on connecting.
 for (const name of ["fetch", "WebSocket", "XMLHttpRequest", "EventSource"]) delete globalThis[name];
 // Only answers go to stdout.
 for (const name of ["log", "info", "warn", "debug"]) globalThis.console[name] = () => {};

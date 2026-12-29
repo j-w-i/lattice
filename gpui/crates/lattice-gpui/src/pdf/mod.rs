@@ -10,6 +10,7 @@ mod clicked_word;
 /// compound completion reads them too.
 pub(crate) use lattice_editor::latex::compounds;
 mod comment_margin;
+mod copied;
 mod copy_text;
 mod dark;
 mod engine;
@@ -36,6 +37,7 @@ mod view;
 mod window;
 
 pub(crate) use clicked_word::word_at as clicked_word_at;
+pub(crate) use copied::escaped;
 pub(crate) use dark::{
     DARK_PAGE_ACCEPTED, DARK_PAGE_ANNOTATION, DARK_PAGE_ASKED, DARK_PAGE_PIN_TEXT,
     DARK_PAGE_PROPOSED, enabled as dark_pages, filter as dark_filter,

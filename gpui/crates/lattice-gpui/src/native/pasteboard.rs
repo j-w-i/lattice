@@ -96,3 +96,13 @@ pub fn clipboard_html() -> Option<String> {
         html.map(|html| html.to_string())
     }
 }
+
+/// How often the general pasteboard (the private one in a scenario run) has
+/// been written, by any process.
+pub fn clipboard_change_count() -> Option<i64> {
+    unsafe {
+        let board: Option<Retained<AnyObject>> = msg_send![class!(NSPasteboard), generalPasteboard];
+        let count: isize = msg_send![&*board?, changeCount];
+        Some(count as i64)
+    }
+}
