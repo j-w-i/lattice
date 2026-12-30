@@ -212,7 +212,8 @@ fn a_number_in_the_next_column_stays_in_the_copy() {
     assert!(written.contains("(2)"), "{what}: {written}");
 
     // Nor a line across both columns that starts on the left one's margin.
-    let margin = page.chars.iter().map(|ch| ch.x0).fold(f32::MAX, f32::min);
+    let boxed = page.chars.iter().filter(|ch| ch.has_box());
+    let margin = boxed.map(|ch| ch.x0).fold(f32::MAX, f32::min);
     let step = (end - margin) / 60.;
     let caption = (0..60).map(|at| {
         let mut ch = line;
