@@ -427,9 +427,10 @@ pub(super) fn engine_args(root: &Path, manifest: &ProjectManifest) -> Vec<&'stat
     } else {
         vec![project::latexmk_engine_arg(&manifest.engine)]
     };
-    if !manifest.trusted {
-        args.push("-no-shell-escape");
-    }
+    // TeX Live defaults to restricted \write18 when neither flag is passed,
+    // which still blocks TikZ externalization, minted 2.x, and other external
+    // tools unless `-shell-escape` is passed explicitly.
+    args.push(if manifest.trusted { "-shell-escape" } else { "-no-shell-escape" });
     args
 }
 

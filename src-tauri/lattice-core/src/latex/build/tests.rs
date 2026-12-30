@@ -496,3 +496,65 @@ fn a_build_overtaken_by_an_engine_change_publishes_nothing() {
     let next = build(&root, false, false, &active, None, &steps, AuxFiles::Beside).unwrap();
     assert!(next.has_pdf, "{}", next.log);
 }
+
+#[test]
+fn trusted_projects_pass_shell_escape_and_untrusted_forbid_it() {
+    for (engine, flag, default) in [
+        ("pdf", "-pdf", "$pdf_mode ||= 1;"),
+        ("xelatex", "-pdfxe", "$pdf_mode ||= 5;"),
+        ("lualatex", "-pdflua", "$pdf_mode ||= 4;"),
+    ] {
+        let root = TempDir::new("shell-escape-args");
+        let mut manifest = project::default_manifest("paper");
+        manifest.engine = engine.to_string();
+
+        manifest.trusted = false;
+        assert_eq!(engine_args(&root, &manifest), vec![flag, "-no-shell-escape"]);
+        manifest.trusted = true;
+        assert_eq!(engine_args(&root, &manifest), vec![flag, "-shell-escape"]);
+
+        root.write(".latexmkrc", "$pdf_mode = 1;\n");
+        manifest.trusted = false;
+        assert_eq!(engine_args(&root, &manifest), vec!["-e", default, "-no-shell-escape"]);
+        manifest.trusted = true;
+        assert_eq!(engine_args(&root, &manifest), vec!["-e", default, "-shell-escape"]);
+    }
+}
+
+#[test]
+#[ignore = "requires latexmk and pdfLaTeX"]
+fn allow_shell_escape_enables_unrestricted_write18() {
+    let root = TempDir::new("shell-escape-live");
+    let mut manifest = project::default_manifest("paper");
+    manifest.trusted = true;
+    project::write_manifest(&root, &manifest).unwrap();
+    root.write(
+        "main.tex",
+        "\\documentclass{article}\n\
+         \\begin{document}\n\
+         \\ifnum\\pdfshellescape=1 ok\\else\\errmessage{shell escape not enabled}\\fi\n\
+         \\end{document}\n",
+    );
+    let run = |force| {
+        build(
+            &root,
+            force,
+            false,
+            &ActiveBuild::default(),
+            None,
+            &BuildSteps::silent(),
+            AuxFiles::Hidden,
+        )
+        .unwrap()
+    };
+    let trusted = run(false);
+    assert!(trusted.success, "{}", trusted.log);
+    let tex_log = fs::read_to_string(aux_files::file(&root, "main.tex", "log")).unwrap();
+    assert!(tex_log.contains(" \\write18 enabled."), "{tex_log}");
+    assert!(!tex_log.contains("restricted \\write18 enabled."), "{tex_log}");
+
+    manifest.trusted = false;
+    project::write_manifest(&root, &manifest).unwrap();
+    let untrusted = run(true);
+    assert!(!untrusted.success, "{}", untrusted.log);
+}
