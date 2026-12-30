@@ -629,7 +629,8 @@ pub(super) mod tests {
             "BT /F1 10 Tf 72 710 Td (we write x ) Tj /F2 10 Tf (~) Tj \
              /F1 10 Tf ( N for short) Tj 0 -12 Td (and apply the formula below it) Tj ET",
         );
-        let (_, symbol) = find(&text, "~");
+        // Slot `~` of a CMSY10 is its heart, and reads as one.
+        let (_, symbol) = find(&text, "♡");
         let (start, _) = find(&text, "and apply");
         let (_, m) = find(&text, "mula");
         let caret = text
