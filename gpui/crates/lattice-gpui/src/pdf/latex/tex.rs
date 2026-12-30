@@ -412,9 +412,15 @@ fn letters_of(chars: impl Iterator<Item = char>) -> impl Iterator<Item = char> {
 fn letters_of_tex(tex: &str) -> Vec<(char, Setting)> {
     let mut shown = Vec::new();
     let mut tokens = tokens(tex).peekable();
-    // What the open groups are set in, and the arguments not yet begun.
+    // What the open groups are set in, and the arguments not yet begun, each
+    // with the depth it was called at: what a group inside one argument sets
+    // must not be taken for the next argument.
     let mut groups = vec![Setting::Full];
-    let mut arguments: Vec<Setting> = Vec::new();
+    let mut arguments: Vec<(Setting, usize)> = Vec::new();
+    let take = |arguments: &mut Vec<(Setting, usize)>, depth: usize| {
+        let own = arguments.pop_if(|&mut (_, at)| at == depth);
+        own.map(|(setting, _)| setting)
+    };
     // Between `\sqrt` and its index, and how deep that index's group is.
     let mut root = false;
     let mut index = None;
@@ -423,16 +429,17 @@ fn letters_of_tex(tex: &str) -> Vec<(char, Setting)> {
         let setting = match token {
             Token::Char(ch) if ch.is_whitespace() => continue,
             Token::Char(mark @ ('^' | '_')) => {
-                arguments.push(if mark == '^' {
+                let script = if mark == '^' {
                     Setting::Sup
                 } else {
                     Setting::Sub
-                });
+                };
+                arguments.push((script, groups.len()));
                 continue;
             }
             Token::Char('{') => {
                 root = false;
-                let argument = arguments.pop().unwrap_or(inside);
+                let argument = take(&mut arguments, groups.len()).unwrap_or(inside);
                 groups.push(inside.around(argument));
                 continue;
             }
@@ -456,7 +463,8 @@ fn letters_of_tex(tex: &str) -> Vec<(char, Setting)> {
         root = false;
         match token {
             Token::Char(ch) => {
-                let setting = setting.around(arguments.pop().unwrap_or(setting));
+                let argument = take(&mut arguments, groups.len());
+                let setting = setting.around(argument.unwrap_or(setting));
                 shown.extend(letters_of(std::iter::once(ch)).map(|letter| (letter, setting)));
             }
             // An environment's name, and the columns of an array, are not
@@ -490,9 +498,11 @@ fn letters_of_tex(tex: &str) -> Vec<(char, Setting)> {
                 let takes = !letters.is_empty()
                     || small > 0
                     || !matches!(tokens.peek(), Some(Token::Char('{')));
-                let argument = if takes { arguments.pop() } else { None };
+                let depth = groups.len();
+                let argument = takes.then(|| take(&mut arguments, depth)).flatten();
                 let setting = setting.around(argument.unwrap_or(setting));
-                arguments.extend(std::iter::repeat_n(setting.around(Setting::Either), small));
+                let own = (setting.around(Setting::Either), depth);
+                arguments.extend(std::iter::repeat_n(own, small));
                 shown.extend(letters_of(letters.chars()).map(|letter| (letter, setting)));
             }
         }

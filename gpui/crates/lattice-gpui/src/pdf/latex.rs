@@ -231,7 +231,10 @@ impl Claim {
     /// from one, and stays; so does a candidate with something between it
     /// and the formula or close behind it, or two that do not end flush.
     fn numbers_beside(&self, page: &PageText, claimed: &HashSet<usize>) -> HashSet<usize> {
-        let held = || self.chars.keys().map(|&index| &page.chars[index]);
+        let held = || {
+            let chars = self.chars.keys().map(|&index| &page.chars[index]);
+            chars.filter(|ch| ch.has_box())
+        };
         let left = held().map(|ch| ch.x0).fold(f32::MAX, f32::min);
         let right = held().map(|ch| ch.x1).fold(f32::MIN, f32::max);
         let top = held().map(|ch| ch.base).fold(f32::MAX, f32::min);
@@ -251,9 +254,11 @@ impl Claim {
         let runs = |gap: f32| {
             set.chunk_by(move |a, b| (b.base - a.base).abs() < 0.5 && b.x0 - a.x1 < gap * a.size)
         };
-        // Where each line starts, a space stretched or left by an inline
-        // fraction not ending it.
-        let starts: Vec<&TextChar> = runs(2.).map(|line| line[0]).collect();
+        // A space stretched or left by an inline fraction does not end a
+        // line. A column gap may be no wider: the centring below is what
+        // tells a line over two columns from the formula's own.
+        let lines: Vec<&[&TextChar]> = runs(2.).collect();
+        let starts: Vec<&TextChar> = lines.iter().map(|line| line[0]).collect();
         let on_a_margin = |base: f32, x: f32| {
             let start = starts
                 .iter()
@@ -266,7 +271,7 @@ impl Claim {
         };
         let centre = (left + right) / 2.;
         let flush = |last: &TextChar| {
-            runs(1.).any(|line| {
+            lines.iter().any(|line| {
                 let (head, end) = (line[0], line[line.len() - 1]);
                 head.x0 < right
                     && end.x1 > left
@@ -382,6 +387,9 @@ fn misread(
         .chars
         .keys()
         .map(|&index| (index, &page.chars[index]))
+        // A math font's letter may be read as a line end, which has no box
+        // to measure a gap from.
+        .filter(|(_, ch)| ch.has_box())
         .collect();
     // An algorithm's comment mark, which it writes pointing the other way.
     if matches!(

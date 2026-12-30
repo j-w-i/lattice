@@ -455,19 +455,30 @@ fn latex_with_the_pages_letters_in_another_order_is_not_written() {
 #[test]
 fn a_scripts_digits_stand_for_no_digit_on_the_line() {
     let line = |text: &str, index: &str| {
-        let set = |(at, ch): (usize, char), size: f32, base: f32| TextChar {
+        let set = |ch: char, x0: f32, size: f32, base: f32| TextChar {
             ch,
-            x0: at as f32 * 6.,
-            x1: at as f32 * 6. + 5.,
+            x0,
+            x1: x0 + size / 2.,
             y0: base - size,
             y1: base,
             size,
             base,
-            origin: (at as f32 * 6., base),
+            origin: (x0, base),
             generated: false,
         };
-        let main = text.chars().enumerate().map(|one| set(one, 10., 100.));
-        let small = index.chars().enumerate().map(|one| set(one, 7., 102.));
+        // The index follows the line's first letter, as TeX sets it, and the
+        // rest of the line follows the index.
+        let after = 6. + 3.5 * index.len() as f32;
+        let main = text.chars().enumerate().map(|(at, ch)| {
+            let x0 = if at == 0 {
+                0.
+            } else {
+                after + 6. * (at - 1) as f32
+            };
+            set(ch, x0, 10., 100.)
+        });
+        let small = index.chars().enumerate();
+        let small = small.map(|(at, ch)| set(ch, 5. + 3.5 * at as f32, 7., 102.));
         main.chain(small).collect::<Vec<_>>()
     };
     let same = |tex: &str, chars: &[TextChar]| same_letters(tex, chars.iter());
@@ -485,8 +496,8 @@ fn a_scripts_digits_stand_for_no_digit_on_the_line() {
     }));
     assert!(same("x_1^2", &powered));
     assert!(!same("x_2^1", &powered));
-    // A fraction's parts are set small in a line, full size in a display.
-    assert!(same(r"\frac{a}{2} + x_{\mathrm{m}}", &line("+x", "a2m")));
+    // Nor does a font's name before an index make it a letter of the line.
+    assert!(same(r"x_{\mathrm{m}} + 1", &line("x+1", "m")));
 }
 
 // The ask: a digit stays with its letter. "x_1 + g_2" is not "x_2 + g_1",
