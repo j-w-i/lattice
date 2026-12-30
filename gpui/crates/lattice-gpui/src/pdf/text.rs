@@ -227,8 +227,7 @@ impl PageText {
             let nearer = nearest.is_none_or(|(_, best)| {
                 let (dy, best_dy) = (bounds.dy(y), best.dy(y));
                 dy < best_dy - SAME_HEIGHT
-                    || ((dy - best_dy).abs() <= SAME_HEIGHT
-                        && (bounds.dx(x), bounds.off_centre(y)) < (best.dx(x), best.off_centre(y)))
+                    || ((dy - best_dy).abs() <= SAME_HEIGHT && bounds.dx(x) < best.dx(x))
             });
             if nearer {
                 nearest = Some(line);

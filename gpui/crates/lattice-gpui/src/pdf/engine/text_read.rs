@@ -12,7 +12,7 @@ use crate::pdf::text::{Link, LinkTarget, PageText, TextChar};
 /// The band about its baseline, in ems, that a glyph's box is held to, past
 /// which only its ink reaches.
 const ABOVE_BASELINE: f32 = 0.80;
-const BELOW_BASELINE: f32 = 0.25;
+const BELOW_BASELINE: f32 = 1.0;
 
 /// A glyph's loose box held to its baseline. The loose box is as tall as the
 /// embedded font declares, and some declare far more than they draw (a CMSY10
